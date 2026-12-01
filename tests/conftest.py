@@ -85,6 +85,13 @@ os.environ.setdefault("HAL_ROOT", str(CHECKOUT))
 os.environ["GRIP_REDACTION_OVERLAY"] = "none"
 
 
+def pytest_configure(config):
+    # A test that can run only on Windows carries this marker beside its skipif.
+    # A Linux CI job that fails on any skip deselects it (pytest -m "not windows");
+    # a deselected test is not a skip, so that job's rule stays strict for the rest.
+    config.addinivalue_line("markers", "windows: runs only on Windows; Linux CI jobs deselect it")
+
+
 @pytest.fixture(autouse=True)
 def _isolated_hal_home(tmp_path, monkeypatch):
     """Point ``HAL_HOME`` at a fresh, empty directory for the length of one test,

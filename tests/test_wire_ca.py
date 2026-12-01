@@ -195,6 +195,7 @@ def test_a_leaf_verifies_with_the_ca_as_the_only_trust_anchor(home):
     assert ("DNS", CONSTRAINED_HOST) in result["peer"]["subjectAltName"]
 
 
+@pytest.mark.windows
 @pytest.mark.skipif(os.name != "nt", reason="real Windows named pipes exist only on Windows")
 def test_on_windows_a_real_handshake_loads_its_leaf_through_real_named_pipes(home, monkeypatch):
     # No stand-in: the real Win32 pipes and a real ssl.SSLContext, observed only.
@@ -456,6 +457,7 @@ def test_windows_key_security_failure_removes_written_key(home, monkeypatch):
     assert not wire_ca.ca_key_path().exists()
 
 
+@pytest.mark.windows
 @pytest.mark.skipif(sys.platform != "win32", reason="requires real Windows ACL APIs")
 def test_windows_key_dacl_contains_only_system_and_current_user(home):
     import ctypes as c

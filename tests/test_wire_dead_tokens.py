@@ -206,7 +206,7 @@ def test_dead_presented_and_dead_replacement_relay_original_once(dead_wire):
     assert posts(dead_wire)[-1] == raw.replace(A.encode(), C.encode())
 
 
-from tests.test_wire_hold import held
+from tests.test_wire_hold import held, held_first_answer  # noqa: F401 -- fixtures
 
 
 @pytest.mark.parametrize('own_org', [None, 'shared-org'])
@@ -295,9 +295,10 @@ def test_hold_presented_403_is_never_switched_or_replayed(held):
     assert account_switch.switching_on()
 
 
-def test_hold_dead_presented_without_replacement_relays_401(held, monkeypatch):
+def test_hold_dead_presented_without_replacement_relays_401(held_first_answer, monkeypatch):
     """With no other account the 401 is relayed unchanged, so Claude Code
     learns that its own login needs refreshing (the one documented exception)."""
+    held = held_first_answer
     from tests.test_wire_hold import exchange, posts as held_posts
     monkeypatch.setattr(account_switch, '_read_pool', lambda: [('A', A)])
     held.proxy._ledger = account_ledger.AccountLedger(resolver=account_ledger.AccountResolver(
@@ -369,10 +370,11 @@ def test_dead_presented_403_never_paused_even_with_spent_pool(dead_wire, monkeyp
     assert rows[0]['outcome'] == 'original' and rows[0]['status'] == 403
 
 
-def test_hold_dead_presented_with_spent_pool_pauses(held):
+def test_hold_dead_presented_with_spent_pool_pauses(held_first_answer):
     """Same split on the hold path Claude Code's streamed turns take: the only
     other pool account is merely spent to a known future reset, so the hold
     answers the honest exhaustion 429 instead of relaying the dead 401."""
+    held = held_first_answer
     from tests.test_wire_hold import exchange, posts as held_posts
     reset = int(time.time()) + 120
     account_switch._EXHAUSTED[spend_guard.account_key(B)] = reset
@@ -388,9 +390,10 @@ def test_hold_dead_presented_with_spent_pool_pauses(held):
     assert len(rows) == 1 and rows[0]['outcome'] == 'paused_until_reset'
 
 
-def test_hold_dead_presented_403_never_paused_even_with_spent_pool(held):
+def test_hold_dead_presented_403_never_paused_even_with_spent_pool(held_first_answer):
     """A 403 on the hold path is never paused either, even with B merely
     spent to a known future reset."""
+    held = held_first_answer
     from tests.test_wire_hold import exchange, posts as held_posts
     account_switch._EXHAUSTED[spend_guard.account_key(B)] = int(time.time()) + 120
     held.proxy._ledger = account_ledger.AccountLedger(resolver=account_ledger.AccountResolver(

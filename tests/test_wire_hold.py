@@ -75,6 +75,20 @@ def held(make_wire, monkeypatch):
     return make_wire(pool_size=0)
 
 
+@pytest.fixture
+def held_first_answer(held, monkeypatch):
+    """``held`` for a test about the status of the upstream's first answer. The hold
+    commits to a 200 stream when PING_S passes with no connection open, or DECIDE_S
+    with no answer, and a committed hold can no longer send a 401, 403 or 503 status of
+    its own. ``held``'s 20 ms connection wait is less than a loaded runner can take to
+    open the fake upstream's TLS connection (HAL#998), so these tests allow 1 s for the
+    connection and 2 s for the answer; they still finish as soon as it arrives."""
+    monkeypatch.setattr(wire_hold, 'PING_S', 1.0)
+    monkeypatch.setattr(wire_hold, 'DECIDE_S', 2.0)
+    monkeypatch.setattr(wire_hold, 'BUDGET_S', 5.0)
+    return held
+
+
 def turn(**kwargs):
     return request(payload=dict(h.TURN, stream=True), **kwargs)
 
@@ -251,7 +265,8 @@ def test_throttle_switches_after_three_same_account_attempts(held, monkeypatch):
     assert [h._bearer_of(r) for r in posts(held)] == [A, A, A, B]
 
 
-def test_acceptance_uncertain_is_never_replayed(held):
+def test_acceptance_uncertain_is_never_replayed(held_first_answer):
+    held = held_first_answer
     held.fake.actions = [None, SUCCESS]
     raw = exchange(held)
     assert raw.startswith(b'HTTP/1.1 503')

@@ -54,7 +54,7 @@ from lib.hal.infinite_cost import (  # noqa: E402
     usage_from_sse,
 )
 
-DAY = date(2026, 11, 24)  # the newest row's effective date (Kimi K3.1); every row must be on or before it
+DAY = date(2026, 12, 1)  # the newest row's effective date (Gemini 4 Argon and Carbon's doubling); every row must be on or before it
 GOLDEN = _REPO / "tests" / "happi_golden" / "anthropic_hello.sse"
 OAUTH = "Bearer sk-ant-oat01-TESTONLY"
 API_KEY = "sk-ant-api03-TESTONLY"

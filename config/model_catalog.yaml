@@ -915,7 +915,7 @@ models:
       Alibaba's current top-tier Qwen, succeeding qwen3.8-max. enable_thinking
       defaults true and spends completion tokens on hidden reasoning before
       any visible answer; a small max_tokens budget can return empty content
-      (measured). Also reachable via qwen-token-plan/qwen4-max (subscription).
+      (measured).
 
   - address: qwen/qwen3.8-flash
     tier: cheap
@@ -929,8 +929,7 @@ models:
     description: >
       The workhorse for this family: qwen4-max's newest flash-tier sibling,
       picked over the Token Plan's "auto" router because auto's underlying
-      model is undisclosed and so cannot be priced or trialled honestly. Also
-      reachable via qwen-token-plan/qwen3.8-flash (subscription).
+      model is undisclosed and so cannot be priced or trialled honestly.
 
   # arcee/trinity-large-thinking removed 2026-11-24: Arcee answers 404 "not
   # accessible", the answer a nonsense id gets, and lists only resold models.

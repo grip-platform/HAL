@@ -460,6 +460,7 @@ def test_the_no_follow_open_never_reads_a_symlink_target(tmp_path):
         os.close(fd)
 
 
+@pytest.mark.windows
 @pytest.mark.skipif(os.name != "nt", reason="the CreateFileW branch exists only on Windows")
 def test_on_windows_the_no_follow_open_reads_a_regular_file(tmp_path):
     plain = tmp_path / "plain"
@@ -472,6 +473,7 @@ def test_on_windows_the_no_follow_open_reads_a_regular_file(tmp_path):
         os.close(fd)
 
 
+@pytest.mark.windows
 @pytest.mark.skipif(os.name != "nt", reason="junctions exist only on Windows")
 def test_on_windows_a_junctioned_store_is_an_empty_pool(tmp_path, monkeypatch):
     # Any Windows user can make a junction without privilege, and lstat reports it
@@ -823,6 +825,7 @@ def test_windows_liveness_uses_cached_functions_and_closes_handle(monkeypatch, e
     assert calls == [(0x1000, False, 42), 123] * 2
 
 
+@pytest.mark.windows
 @pytest.mark.skipif(os.name != "nt", reason="requires actual Windows kernel32")
 def test_windows_liveness_does_not_reload_kernel32(monkeypatch):
     import ctypes

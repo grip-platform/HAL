@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from lib.hal import cost_tracker as ct
+from lib.hal import registry
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -367,10 +368,13 @@ def test_the_flash_rows_double_on_new_years_day_2027(monkeypatch, model):
 def _provider_models(provider_name: str) -> list:
     """The bare model ids THIS checkout's config/providers.yaml declares for one
     provider -- read from the live YAML, not copied into the test, so a model
-    added to providers.yaml with no price row fails here on its own."""
-    data = __import__("yaml").safe_load((REPO / "config" / "providers.yaml").read_text())
+    added to providers.yaml with no price row fails here on its own. It is read
+    with HAL's own stdlib parser, the one the registry loads the file with: the
+    happi suites job installs only pytest, and pyyaml failed there."""
+    data = registry._parse_simple_yaml(str(REPO / "config" / "providers.yaml"))
     for provider in data["providers"]:
         if provider["name"] == provider_name:
+            assert provider["models"], f"providers.yaml lists no models for {provider_name!r}"
             return provider["models"]
     raise AssertionError(f"no provider named {provider_name!r} in providers.yaml")
 
