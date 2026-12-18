@@ -1,0 +1,95 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+state/
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+venv.pre-*/
+node_modules/
+
+# HAL KONO standalone — seeded artefacts (too large for git)
+data/embeddings.db
+data/*.db
+data/*.db-shm
+data/*.db-wal
+models/*.gguf
+
+# HAPPI runtime per-machine NDJSON logs (hypothesis.register).
+# data/quine-spawn-audit.jsonl is intentionally NOT here — that file is
+# committed as a shared audit trail per #233 operator decision.
+data/hypotheses.jsonl
+
+# Claude Code local state (per-clone settings, worktrees)
+.claude/
+
+# Generated article artefacts — source is docs/*.md + scripts/generate-setup-pdf.py
+docs/*.pdf
+docs/*.html
+
+# Cold-shutdown dry-run output (transient)
+logs/
+.env*
+
+# Auto-absorb memory artefacts (per-machine, recreated by absorber)
+memory/absorbed_*.md
+
+# Per-machine hypothesis-engine / learning state — same kind as
+# data/hypotheses.jsonl above, but the engine writes to learning/ on this
+# clone. Recreated locally; never a shared artefact.
+learning/
+
+# Orphan agora-verdict scratch drafts — not committed on any branch; the
+# feat/agora-verdict-gating workstream owns them via its own PR, not main.
+plans/agora-verdict-action-wiring.md
+plans/agora-verdict-conformance.md
+
+# Operator/team-name denylist for the release contamination gate (#556) — the
+# real file holds real surnames/client names (sensitive) and MUST NEVER be
+# committed. Only config/release-name-denylist.txt.example (zero real names)
+# ships; copy it here and fill in real names locally.
+config/release-name-denylist.txt
+
+# Names the operator's private guardian repository, which holds the private
+# redaction list (lib/hal_redaction_shield.py). Only the operator's machines
+# carry it, and it must never be committed (HAL#892).
+config/guardian.local.json
+
+# CV renders carry third-party PII; render from the encrypted facts/cv.md on demand, never track
+facts/cv*.html
+
+# Nested checkout of CodeTonight-SA/happi-site — a separate repo with its own
+# lifecycle and CI. It was once captured accidentally as a bare gitlink (mode
+# 160000) by a plain `git add` over the directory, with no .gitmodules entry,
+# which made every recursive submodule walk emit
+#   fatal: No url found for submodule path 'happi-site' in .gitmodules
+# Ignoring it stops the same accident recurring.
+happi-site/
+
+# Local installs and isolated captures for the interactive wire matrix.
+.pty-tools/
+.pty-runs/
+
+# The VPS keeps its service credentials in secrets.env (mode 600) beside the
+# checkout; the pm2 entry point sources it before HAL starts. A VPS-local
+# snapshot commit tracked it on 2026-08-26, so the token sat in that checkout's
+# git objects until the 2026-10-10 reset. Never tracked, nor its rotated copies.
+secrets.env
+secrets.env.*
+
+# The key that encrypts the VPS secrets backups (scripts/vps-secrets-backup.sh).
+# It lives at $HAL_HOME/.backup-passphrase, inside this checkout. Never tracked,
+# nor its copies. Anchored to the checkout root, where the script puts it.
+/.backup-passphrase
+/.backup-passphrase.*
+# Its encrypted archives (BACKUP_DIR, default $HAL_HOME/backups). Never tracked.
+/backups/
+
+# Machine-local HAL instructions, read by lib/hal/context_assembler.py between
+# the global HAL.md and the global CLAUDE.md fallback (see HAL.md's "HAL.md
+# Standard" section). Lets a generated instruction kernel live here without
+# touching the tracked HAL.md or CLAUDE.md. Per-machine; never committed.
+/HAL.local.md

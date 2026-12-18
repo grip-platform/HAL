@@ -10,6 +10,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -535,8 +536,9 @@ def test_a_rehearsal_runs_with_its_own_home_and_no_proxy_or_live_code(tmp_path):
 
 STAND_IN = textwrap.dedent('''\
     import json, os, sys
-    from http.server import BaseHTTPRequestHandler, HTTPServer
-    port = int(sys.argv[sys.argv.index("--port") + 1])
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import TCPServer
+    requested_port = int(sys.argv[sys.argv.index("--port") + 1])
     home = os.environ["HAL_HOME"]
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -552,17 +554,39 @@ STAND_IN = textwrap.dedent('''\
             self.wfile.write(body)
         def log_message(self, *args):
             pass
-    HTTPServer(("127.0.0.1", port), Health).serve_forever()
+    with TCPServer(("127.0.0.1", requested_port), Health) as server:
+        print(f"Listening on {server.server_address[1]}", flush=True)
+        server.serve_forever()
     ''')
 
 
 def stand_in_code(root: Path) -> Path:
     package = root / "lib" / "hal"
     package.mkdir(parents=True)
-    (root / "lib" / "__init__.py").write_text("")
-    (package / "__init__.py").write_text("")
-    (package / "wire_proxy.py").write_text(STAND_IN)
+    (root / "lib" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "wire_proxy.py").write_text(STAND_IN, encoding="utf-8")
     return root
+
+
+@contextmanager
+def running_stand_in(wire, code, home):
+    # Let the child bind an ephemeral port itself so no other process can claim
+    # it between the parent's free_port() probe and the child's bind().
+    process = wire.start(code, home, 0)
+    try:
+        deadline = time.monotonic() + 20
+        log = wire.last_log.read_text(encoding="utf-8", errors="replace")
+        while process.poll() is None and time.monotonic() < deadline:
+            for line in log.splitlines():
+                if line.startswith("Listening on "):
+                    yield process, int(line.removeprefix("Listening on "))
+                    return
+            time.sleep(0.05)
+            log = wire.last_log.read_text(encoding="utf-8", errors="replace")
+        pytest.fail(f"stand-in wire never bound its port (exit {process.poll()}):\n{log}")
+    finally:
+        wire.stop(process)
 
 
 def test_a_started_stand_in_answers_health_and_is_gone_after_stop(tmp_path, monkeypatch):
@@ -570,16 +594,13 @@ def test_a_started_stand_in_answers_health_and_is_gone_after_stop(tmp_path, monk
     wire = wr.LiveTrialWire(python=sys.executable, log_dir=tmp_path)
     code, home = stand_in_code(tmp_path / "code"), tmp_path / "home"
     home.mkdir()
-    port = wire.free_port()
-    process = wire.start(code, home, port)
-    try:
+    with running_stand_in(wire, code, home) as (process, port):
         ok, health = wire.wait_health(port, timeout=20)
-        assert ok and health["ca_cert"].startswith(str(home))
+        assert ok, health
+        assert health["ca_cert"].startswith(str(home))
         assert health["pythonpath"] is None
-    finally:
-        wire.stop(process)
     assert process.poll() is not None
-    assert wire.last_log == tmp_path / f"hal-rehearsal-wire-{port}.log"
+    assert wire.last_log == tmp_path / "hal-rehearsal-wire-0.log"
 
 
 def test_a_wire_that_never_answers_is_reported_within_its_timeout():
@@ -926,16 +947,12 @@ def test_the_trial_wire_runs_with_a_home_inside_the_rehearsal_folder_and_its_own
     wire = wr.LiveTrialWire(python=sys.executable, log_dir=tmp_path)
     code, home = stand_in_code(tmp_path / "code"), tmp_path / "home"
     home.mkdir()
-    port = wire.free_port()
-    process = wire.start(code, home, port)
-    try:
+    with running_stand_in(wire, code, home) as (_, port):
         ok, health = wire.wait_health(port, timeout=20)
-        assert ok
+        assert ok, health
         assert Path(health["home"]).resolve().is_relative_to(home.resolve())
         assert health["home"] != str(Path.home())
         assert health["userbase"] == site.getuserbase()
-    finally:
-        wire.stop(process)
 
 
 def test_a_trial_wire_that_writes_the_live_stop_marker_fails_the_rehearsal(tmp_path):
