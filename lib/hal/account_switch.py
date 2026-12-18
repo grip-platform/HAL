@@ -85,6 +85,30 @@ whose history is kept in ``$HAL_HOME/state/hal/notifications/history.json``.
 Switching stays off until the operator runs ``python -m lib.hal.account_switch on``;
 ``status`` prints the recorded reason, and ``off`` leaves it in place. A 401 that
 names only an expiry is no enforcement action and keeps the dead-token switch.
+
+One case is withheld for a while rather than stopped at once (measured
+2026-12-12, HAL's gateway-audit log and cache-loss ledger): a 401 whose message
+names no enforcement word but "revoked" or "revocation"
+(``auth_signal.ROTATION_WORDS``), on a token the pool ledger does not recognise
+(``account_ledger.UNPOOLED``), sent by a Claude Code session that names itself.
+The same wording is also what a routine OAuth access-token rotation uses on a
+token nobody tracks: both such signals the cache-loss ledger holds were followed
+by the same session being served again, 20 seconds (2026-12-09) and 52 seconds
+(2026-12-12) later, with no operator action. :func:`withhold_reason` names that
+one case, and :func:`hold_open` keeps the stop waiting for
+``WITHHOLD_GRACE_SECONDS``. A 2xx to that session on another unrecognised token
+(:func:`served`), which is what a rotation hands the session, drops it as a
+rotation that healed. A 2xx on any token refused during the wait drops nothing:
+it answers a request sent before that token was revoked. A second signal from a
+session that already waits joins the wait, never extends it, and adds its token
+to the refused ones. A grace that runs out first applies the stop after all, so
+a revocation that does not heal still stops switching. A request that names no
+session, or carries no credential the ledger can fingerprint, has nothing to
+watch heal, so it stops at once. A 403, any signal on a pooled label, any
+message that also names another enforcement word, on any token, and any signal
+while switching is already off still stop exactly as above.
+:func:`note_withheld` tells the operator once, through the same hub, when a
+wait begins.
 """
 from __future__ import annotations
 
@@ -98,7 +122,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
-from lib.hal import spend_guard, account_ledger
+from lib.hal import spend_guard, account_ledger, auth_signal
 from lib.hal.notification import NotificationHub
 from lib.hal.wire_classify import header_value
 
@@ -129,6 +153,27 @@ UNKNOWN_ORG_RETRY_SECONDS = 60.0
 ENFORCEMENT_STOP = "enforcement"
 #: The notification an enforcement stop sends through HAL's hub.
 STOP_EVENT = "account_switch.stopped"
+#: Why a stop was withheld rather than applied: a closed-list reason recorded in
+#: the telemetry row and the notification -- never the message, token or header.
+#: :func:`withhold_reason` is the only place this is returned.
+WITHHELD_UNPOOLED_ROTATION = "unpooled_token_rotation"
+#: The notification a withheld signal sends through HAL's hub.
+WITHHELD_EVENT = "account_switch.withheld"
+#: How long a withheld stop waits for its session to be served again before it is
+#: applied after all. The two rotations HAL's cache-loss ledger holds healed in 20 s
+#: and 52 s (2026-12-09, 2026-12-12); five minutes leaves room for a slow refresh.
+WITHHOLD_GRACE_SECONDS = 300.0
+#: What :func:`hold_open` did: began a new wait, or joined the one already waiting
+#: on that session. Only a new wait tells the operator.
+HOLD_OPENED = "opened"
+HOLD_JOINED = "joined"
+#: The grace timer, a module attribute so a test can run the grace by hand.
+_TIMER = threading.Timer
+_PENDING_LOCK = threading.Lock()
+#: session id -> (its entry, its grace timer, monotonic start, the set of every
+#: credential digest refused during the wait) while a withheld stop waits on
+#: that session.
+_PENDING: dict = {}
 _OFF_TEXT = "account switching is off; remove this file to turn it on\n"
 _STOP_LOCK = threading.Lock()
 #: Set when a stop could not be written to the marker. Nothing on disk would then
@@ -259,6 +304,162 @@ def _notify(record: dict) -> None:
         NOTICES.save_history()
     except Exception:  # noqa: BLE001 -- see the docstring
         pass
+
+
+def withhold_reason(signal: Any, account: str) -> Optional[str]:
+    """Why a stop for ``signal`` on ``account`` should be WITHHELD, or None to
+    stop exactly as :func:`stop_for_enforcement` always has.
+
+    One case only: a 401 whose message names no enforcement word but "revoked"
+    or "revocation" (``auth_signal.ROTATION_WORDS``), on a token the pool ledger
+    does not recognise (``account_ledger.UNPOOLED``). That token holds no pool
+    capacity to switch away from, and the same wording is also what a routine
+    OAuth access-token rotation uses on a token nobody tracks (see the module
+    docstring). A 403 is never withheld -- it is a permission answer, not this
+    module's guess about wording -- and neither is any 401 or 403 on a pooled
+    label, nor any message that also names another enforcement word: "revoked"
+    named first does not make "revoked because the account was suspended" a
+    rotation. Nothing is withheld while switching is already off: there is
+    nothing to leave on, and a notice saying it was left on would be false.
+    """
+    if not switching_on():
+        return None
+    if (signal.status == 401 and account == account_ledger.UNPOOLED
+            and _names_only_rotation(signal)):
+        return WITHHELD_UNPOOLED_ROTATION
+    return None
+
+
+def _names_only_rotation(signal: Any) -> bool:
+    """Every enforcement word the signal's message names is a rotation word. A
+    signal that lists no words cannot show that, so it is never a rotation."""
+    words = tuple(getattr(signal, "words", ()) or ())
+    return bool(words) and all(word in auth_signal.ROTATION_WORDS for word in words)
+
+
+def note_withheld(signal: Any, account: str, reason: str, *,
+                  now: Optional[datetime] = None) -> None:
+    """Tell the operator, through the same hub :func:`stop_for_enforcement` uses,
+    that a signal's stop was withheld: switching was left on. Never raises: like
+    every notification here, telling must never break the relay that saw it."""
+    record = {"withheld_by": reason, "account": str(account)[:64], **signal.fields(),
+             "at": _stamp(now)}
+    try:
+        NOTICES.notify(WITHHELD_EVENT, _describe_withheld(record), severity="warning", **record)
+        NOTICES.save_history()
+    except Exception:  # noqa: BLE001 -- see the docstring
+        pass
+
+
+def _describe_withheld(record: dict) -> str:
+    """A withheld record, in two sentences for the operator."""
+    word = f", naming '{record['word']}'" if record.get("word") else ""
+    minutes = max(1, round(WITHHOLD_GRACE_SECONDS / 60))
+    return (f"Account switching was left ON for now after account "
+            f"'{record.get('account', 'unknown')}' was answered {record.get('status')} "
+            f"{record.get('error_type')}{word}: that token is not in the pool, and this "
+            "wording can also be a routine token rotation. If the same session is not served "
+            f"again within {minutes} minutes, switching stops after all.")
+
+
+def hold_open(session: Optional[str], expire: Callable[[], None], *,
+              credential: Optional[str] = None,
+              grace: Optional[float] = None) -> Optional[str]:
+    """Keep a withheld stop waiting until ``session`` is served again on a credential
+    no signal refused during the wait (``credential`` is a digest, :func:`served`),
+    for at most ``grace`` seconds (default ``WITHHOLD_GRACE_SECONDS``). When the
+    grace runs out first, ``expire()`` applies the stop on the timer's thread.
+
+    ``HOLD_OPENED`` when a new wait began, ``HOLD_JOINED`` when the session already
+    waited: the second signal joins that wait, never extends it, and adds
+    ``credential`` to the refused ones. None when no wait can begin: no session to
+    watch heal, no refused credential to tell a rotated login from, or no timer
+    could start. The caller then stops at once, so the brake holds whenever healing
+    cannot be seen. The wait is registered before its timer starts, so a timer that
+    fires at once still finds it. Never raises.
+    """
+    if not session or not credential:
+        return None
+    entry = object()
+    try:
+        with _PENDING_LOCK:
+            held = _PENDING.get(session)
+            if held is not None:
+                held[3].add(credential)
+                return HOLD_JOINED
+            timer = _TIMER(WITHHOLD_GRACE_SECONDS if grace is None else grace,
+                           _grace_over, args=(session, entry, expire))
+            timer.daemon = True
+            _PENDING[session] = (entry, timer, time.monotonic(), {credential})
+        timer.start()
+        return HOLD_OPENED
+    except Exception:  # noqa: BLE001 -- no timer means no grace: the caller stops now
+        with _PENDING_LOCK:
+            if _PENDING.get(session, (None,))[0] is entry:
+                del _PENDING[session]
+        return None
+
+
+def _grace_over(session: str, entry: object, expire: Callable[[], None]) -> None:
+    """The grace timer: apply the stop unless :func:`served` dropped it first or a
+    newer wait replaced it. If applying it fails, this process keeps switching off,
+    as :func:`stop_for_enforcement` does. Never raises: it runs on its own thread."""
+    with _PENDING_LOCK:
+        held = _PENDING.get(session)
+        if held is None or held[0] is not entry:
+            return
+        del _PENDING[session]
+    try:
+        expire()
+    except Exception:  # noqa: BLE001 -- see the docstring; the brake still holds
+        _UNRECORDED_STOP.set()
+
+
+def served(session: Optional[str], account: str,
+           credential: Optional[str] = None) -> Optional[float]:
+    """``session`` was answered a 2xx on ``account``, presenting ``credential`` (a
+    digest). On an unrecognised token (``account_ledger.UNPOOLED``) other than the
+    one refused, that shows the session's own login works again, so a withheld stop
+    waiting on it was a rotation that healed: it is dropped, and the seconds it
+    waited are returned. None when nothing waited on that session, when the answer
+    came on a pooled account, which shows nothing about the session's own login, or
+    when it came on a credential refused during the wait or on an unknown one: such
+    a 2xx answers a request sent before a revocation, not a login that works again.
+    Never raises."""
+    if not session or account != account_ledger.UNPOOLED:
+        return None
+    with _PENDING_LOCK:
+        held = _PENDING.get(session)
+        if held is None or not _healed_on(credential, held[3]):
+            return None
+        del _PENDING[session]
+    try:
+        held[1].cancel()
+    except Exception:  # noqa: BLE001 -- the grace finds nothing waiting either way
+        pass
+    return time.monotonic() - held[2]
+
+
+def _healed_on(credential: Optional[str], refused: set) -> bool:
+    """A 2xx on ``credential`` shows a rotation healed only when it is known and no
+    signal refused it during the wait: a refused credential answers only requests
+    sent before it was revoked."""
+    return bool(credential) and credential not in refused
+
+
+def withholds_pending() -> bool:
+    """Whether any withheld stop is waiting: a cheap check a 2xx makes before it
+    looks up its session."""
+    return bool(_PENDING)
+
+
+def forget_withheld() -> None:
+    """Drop every waiting withheld stop without applying it, and cancel its timer."""
+    with _PENDING_LOCK:
+        held = list(_PENDING.values())
+        _PENDING.clear()
+    for _entry, timer, *_rest in held:
+        timer.cancel()
 
 
 # --------------------------------------------------------------------------- #

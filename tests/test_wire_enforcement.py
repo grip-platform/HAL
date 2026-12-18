@@ -10,6 +10,7 @@ Every body here is made up: Anthropic documents the error types, not the wording
 enforcement action is sent with (``lib/hal/auth_signal.py``).
 """
 import json
+import sys
 import time
 
 import pytest
@@ -61,12 +62,39 @@ class Upstream(replay.Upstream):
         return True
 
 
+class GraceTimer:
+    """A grace timer the test runs by hand: ``start`` only records it, and ``fire``
+    runs it even after ``cancel``, as a real timer can when its cancel comes late."""
+
+    made: list = []
+
+    def __init__(self, interval, function, args=()):
+        self.interval, self.function, self.args = interval, function, args
+        self.daemon = False
+        self.cancelled = False
+        GraceTimer.made.append(self)
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        self.cancelled = True
+
+    def fire(self):
+        self.function(*self.args)
+
+
 @pytest.fixture(autouse=True)
 def fresh_stop(monkeypatch):
-    """Every test starts with switching on, no stop recorded and nothing told."""
+    """Every test starts with switching on, no stop recorded or waiting and nothing
+    told; a withheld stop's grace runs only when the test fires it."""
     monkeypatch.setattr(account_switch, "NOTICES", NotificationHub())
+    monkeypatch.setattr(account_switch, "_TIMER", GraceTimer)
+    monkeypatch.setattr(GraceTimer, "made", [])
     account_switch._UNRECORDED_STOP.clear()
+    account_switch.forget_withheld()
     yield
+    account_switch.forget_withheld()
     account_switch._UNRECORDED_STOP.clear()
 
 
@@ -211,6 +239,283 @@ def test_an_enforcement_answer_to_the_organisation_lookup_stops_switching(wire):
 
 
 # --------------------------------------------------------------------------- #
+# The unpooled-token carve-out: a routine OAuth rotation also answers 401
+# "revoked" on a token the pool ledger has never seen (HAL#1015). The stop waits
+# for the session to be served again, and applies if it is not.
+# --------------------------------------------------------------------------- #
+D = "fake-account-D-token"  # presented by no pool account: resolves to UNPOOLED
+E = "fake-account-E-token"  # D after a rotation: also unrecognised
+SESSION = "5e5510a1-0000-4000-8000-000000000001"  # made-up Claude Code session ids
+OTHER = "5e5510a1-0000-4000-8000-000000000002"
+
+
+def unpooled(raw: bytes) -> bytes:
+    return raw.replace(A.encode(), D.encode())
+
+
+def rotated(raw: bytes) -> bytes:
+    return raw.replace(A.encode(), E.encode())
+
+
+def in_session(raw: bytes, session: str = SESSION) -> bytes:
+    """The request as a Claude Code session sends it, naming itself."""
+    return raw.replace(b"Content-Type:",
+                       f"X-Claude-Code-Session-Id: {session}\r\nContent-Type:".encode(), 1)
+
+
+def withheld_told(home):
+    """What the operator was told about a withheld stop, kept on disk."""
+    path = home / "state" / "hal" / "notifications" / "history.json"
+    if not path.exists():
+        return []
+    return [n for n in json.loads(path.read_text())
+            if n["event"] == account_switch.WITHHELD_EVENT]
+
+
+def events(home, event):
+    """The rows of one event written so far, without waiting for any."""
+    return [row for row in h._rows(home) if row.get("event") == event]
+
+
+def test_an_unpooled_401_revoked_waits_and_is_recorded_and_told(wire):
+    """A token the pool ledger does not recognise answered 401 "revoked": the
+    word a routine OAuth access-token rotation also uses on such a token. The
+    stop waits for the session to be served again; the signal is logged and
+    told at once."""
+    wire.fake.answers[D] = REVOKED
+    assert h._exchange(wire, in_session(unpooled(request()))) == REVOKED
+    assert account_switch.switching_on() and account_switch.off_reason() is None
+    signal_rows = rows(wire.home, "wire.enforcement_signal")
+    assert [(r["account"], r["stopped_switching"], r["word"], r.get("stop_withheld_reason"))
+            for r in signal_rows] == [
+        (account_ledger.UNPOOLED, False, "revoked", account_switch.WITHHELD_UNPOOLED_ROTATION)]
+    notices = withheld_told(wire.home)
+    assert len(notices) == 1 and "within 5 minutes, switching stops" in notices[0]["message"]
+    assert [t.interval for t in GraceTimer.made] == [account_switch.WITHHOLD_GRACE_SECONDS]
+
+
+def test_a_withheld_stop_is_dropped_when_its_session_is_served_again(wire):
+    """The session's next turn is served on its refreshed, still unrecognised
+    token: the revocation was a rotation that healed, so the grace, even one
+    that fires late, finds nothing to stop."""
+    wire.fake.answers[D] = REVOKED
+    assert h._exchange(wire, in_session(unpooled(request()))) == REVOKED
+    assert h._exchange(wire, in_session(rotated(request()))) == OK
+    assert [r["account"] for r in rows(wire.home, "wire.enforcement_withhold_healed")] == [
+        account_ledger.UNPOOLED]
+    GraceTimer.made[0].fire()
+    assert account_switch.switching_on() and account_switch.off_reason() is None
+    assert told(wire.home) == [] and events(wire.home, "wire.enforcement_withhold_expired") == []
+
+
+def test_a_withheld_stop_is_applied_when_its_session_is_not_served_again_in_time(wire):
+    """Nothing reaches that session before the grace runs out: the revocation did
+    not heal, so the brake works as it always has. Switching stops and the
+    operator is told why."""
+    wire.fake.answers[D] = REVOKED
+    assert h._exchange(wire, in_session(unpooled(request()))) == REVOKED
+    assert account_switch.switching_on()
+    GraceTimer.made[0].fire()
+    assert not account_switch.switching_on()
+    assert reason() == {"stopped_by": "enforcement", "account": account_ledger.UNPOOLED,
+                        "status": 401, "signal": "enforcement",
+                        "error_type": "authentication_error", "word": "revoked"}
+    assert len(told(wire.home)) == 1
+    assert [r["stopped_switching"]
+            for r in rows(wire.home, "wire.enforcement_withhold_expired")] == [True]
+
+
+def test_a_2xx_to_another_session_does_not_drop_a_withheld_stop(wire):
+    """Only the session that was refused can show its own login working again."""
+    wire.fake.answers[D] = REVOKED
+    assert h._exchange(wire, in_session(unpooled(request()))) == REVOKED
+    assert h._exchange(wire, in_session(rotated(request()), OTHER)) == OK
+    GraceTimer.made[0].fire()
+    assert not account_switch.switching_on()
+    assert reason()["account"] == account_ledger.UNPOOLED
+
+
+def test_a_2xx_on_a_pooled_account_does_not_drop_a_withheld_stop(wire):
+    """A 2xx on a pooled account says nothing about the session's own login, so
+    serving the session from the pool never hides a revocation."""
+    wire.fake.answers[D] = REVOKED
+    wire.fake.answers[A] = OK
+    assert h._exchange(wire, in_session(unpooled(request()))) == REVOKED
+    assert h._exchange(wire, in_session(request())) == OK
+    GraceTimer.made[0].fire()
+    assert not account_switch.switching_on()
+
+
+def test_a_second_revocation_from_the_same_session_joins_the_first_grace(wire):
+    """Two in-flight turns refused a second apart (as on 2026-12-12 08:58:22 and
+    08:58:23 UTC) wait on one grace, which the second never extends."""
+    wire.fake.answers[D] = REVOKED
+    raw = in_session(unpooled(request()))
+    assert h._exchange(wire, raw) == REVOKED
+    assert h._exchange(wire, raw) == REVOKED
+    assert len(GraceTimer.made) == 1 and account_switch.switching_on()
+    assert len(withheld_told(wire.home)) == 1  # told once, when the wait began
+
+
+def test_a_rotation_while_switching_is_already_off_is_not_withheld(wire):
+    """With switching already off there is nothing to leave on, so no wait begins
+    and no notice claims that switching was left on (AGORA on HAL#1015)."""
+    account_switch.set_switching(False)
+    wire.fake.answers[D] = REVOKED
+    assert h._exchange(wire, in_session(unpooled(request()))) == REVOKED
+    assert GraceTimer.made == [] and withheld_told(wire.home) == []
+    assert not account_switch.switching_on()
+
+
+def test_an_unpooled_401_revoked_from_no_session_stops_at_once(wire):
+    """A request that names no session gives nothing to watch heal, so the brake
+    works at once, exactly as it did before this carve-out."""
+    wire.fake.answers[D] = REVOKED
+    assert h._exchange(wire, unpooled(request())) == REVOKED
+    assert not account_switch.switching_on()
+    assert reason()["account"] == account_ledger.UNPOOLED
+    assert GraceTimer.made == []
+
+
+def test_a_grace_that_cannot_start_stops_at_once(wire, monkeypatch):
+    """No timer means no grace, so the stop is made at once."""
+    class Broken(GraceTimer):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(account_switch, "_TIMER", Broken)
+    wire.fake.answers[D] = REVOKED
+    assert h._exchange(wire, in_session(unpooled(request()))) == REVOKED
+    assert not account_switch.switching_on()
+    assert reason()["account"] == account_ledger.UNPOOLED
+
+
+def test_a_pooled_401_revoked_still_stops_switching(wire):
+    """The same wording on a POOLED account is unchanged: the pool has capacity
+    on that account to switch away from, so it still stops everything."""
+    wire.fake.answers[A] = REVOKED
+    assert h._exchange(wire, request()) == REVOKED
+    assert not account_switch.switching_on()
+    assert reason()["account"] == "A"
+
+
+def test_an_unpooled_403_still_stops_switching(wire):
+    """A 403 is never withheld: it is a permission answer, not a guess about
+    wording."""
+    wire.fake.answers[D] = SUSPENDED
+    raw = unpooled(request())
+    assert h._exchange(wire, raw) == SUSPENDED
+    assert not account_switch.switching_on()
+    assert reason()["account"] == account_ledger.UNPOOLED
+
+
+def test_an_unpooled_401_suspended_still_stops_switching(wire):
+    """Any OTHER enforcement word on an unpooled token is unchanged: only
+    "revoked"/"revocation" is the rotation carve-out."""
+    suspended_401 = error(401, "Account suspended.", "permission_error")
+    wire.fake.answers[D] = suspended_401
+    raw = unpooled(request())
+    assert h._exchange(wire, raw) == suspended_401
+    assert not account_switch.switching_on()
+    assert reason()["account"] == account_ledger.UNPOOLED
+
+
+def test_an_unpooled_401_naming_a_revocation_and_a_suspension_stops_at_once(wire):
+    """A message that names a suspension or a violation as well as a revocation is
+    no rotation, whichever word comes first (Codex on HAL#1015): it stops at once,
+    even from a session that names itself."""
+    mixed = error(401, "Token revoked because account suspended for policy violation.",
+                  "authentication_error")
+    wire.fake.answers[D] = mixed
+    assert h._exchange(wire, in_session(unpooled(request()))) == mixed
+    assert not account_switch.switching_on()
+    assert reason()["word"] == "revoked" and GraceTimer.made == []
+
+
+def test_a_late_2xx_on_the_refused_token_does_not_drop_a_withheld_stop(wire):
+    """An older turn on the refused token, answered after the revocation, shows no
+    recovery (Codex on HAL#1015): only a turn on the rotated token can drop the
+    wait, so here the grace still applies the stop."""
+    wire.fake.answers[D] = REVOKED
+    assert h._exchange(wire, in_session(unpooled(request()))) == REVOKED
+    wire.fake.answers[D] = OK
+    assert h._exchange(wire, in_session(unpooled(request()))) == OK
+    assert events(wire.home, "wire.enforcement_withhold_healed") == []
+    GraceTimer.made[0].fire()
+    assert not account_switch.switching_on()
+
+
+def test_a_2xx_on_the_refused_or_an_unknown_credential_heals_nothing():
+    """Only another known credential, which a rotation hands the session, drops
+    the wait; the refused digest and an unknown one leave it to the grace."""
+    expired = []
+    assert account_switch.hold_open(SESSION, lambda: expired.append(True), credential="d1")
+    assert account_switch.served(SESSION, account_ledger.UNPOOLED, "d1") is None
+    assert account_switch.served(SESSION, account_ledger.UNPOOLED, None) is None
+    GraceTimer.made[0].fire()
+    assert expired == [True]
+
+
+def test_a_2xx_on_a_rotated_credential_drops_the_wait():
+    expired = []
+    assert account_switch.hold_open(SESSION, lambda: expired.append(True), credential="d1")
+    assert account_switch.served(SESSION, account_ledger.UNPOOLED, "e1") is not None
+    GraceTimer.made[0].fire()
+    assert expired == []
+
+
+def test_a_revocation_whose_credential_is_unknown_stops_at_once():
+    """No refused credential means no way to tell a rotated login from it, so
+    nothing can show the session healing: the caller stops at once."""
+    assert not account_switch.hold_open(SESSION, lambda: None, credential=None)
+    assert GraceTimer.made == []
+
+
+def test_every_credential_refused_during_the_wait_is_kept_from_healing_it():
+    """A second credential refused while the wait is open joins the refused ones,
+    so a late 2xx on it heals nothing either (Codex on HAL#1015)."""
+    expired = []
+
+    def stop():
+        expired.append(True)
+
+    assert account_switch.hold_open(SESSION, stop, credential="d1") == account_switch.HOLD_OPENED
+    assert account_switch.hold_open(SESSION, stop, credential="e1") == account_switch.HOLD_JOINED
+    assert account_switch.served(SESSION, account_ledger.UNPOOLED, "e1") is None
+    assert account_switch.served(SESSION, account_ledger.UNPOOLED, "d1") is None
+    assert len(GraceTimer.made) == 1
+    GraceTimer.made[0].fire()
+    assert expired == [True]
+
+
+def test_a_grace_that_fires_at_once_still_finds_its_wait_and_stops(monkeypatch):
+    """The wait is registered before its timer starts, so a timer that fires before
+    hold_open returns still applies the stop (AGORA on HAL#1015)."""
+    class Instant(GraceTimer):
+        def start(self):
+            self.fire()
+
+    monkeypatch.setattr(account_switch, "_TIMER", Instant)
+    expired = []
+    account_switch.hold_open(SESSION, lambda: expired.append(True), credential="d1")
+    assert expired == [True] and not account_switch.withholds_pending()
+
+
+def test_only_a_message_naming_nothing_but_rotation_words_is_withheld(home):
+    """Both rotation words, alone or together, are withheld on an unpooled 401; a
+    suspension named beside them is not, whichever word comes first."""
+    def signal(message):
+        return auth_signal.classify(401, json.dumps({"error": {
+            "type": "authentication_error", "message": message}}).encode())
+
+    rotation = account_switch.WITHHELD_UNPOOLED_ROTATION
+    for message in ("token revoked", "token revocation", "revoked by revocation"):
+        assert account_switch.withhold_reason(signal(message), account_ledger.UNPOOLED) == rotation
+    assert account_switch.withhold_reason(
+        signal("revocation after suspension"), account_ledger.UNPOOLED) is None
+
+
+# --------------------------------------------------------------------------- #
 # On the hold path, which Claude Code's streamed turns take.
 # --------------------------------------------------------------------------- #
 def _pool_of_two(held):
@@ -225,6 +530,19 @@ def test_on_the_hold_path_an_enforcement_401_reaches_the_client_unchanged(held):
     assert exchange(held) == REVOKED
     assert [h._bearer_of(r) for r in held_posts(held)] == [A]
     assert reason()["account"] == "A" and not account_switch.switching_on()
+
+
+def test_on_the_hold_path_a_served_turn_drops_a_withheld_stop(held):
+    """Claude Code's streamed turns take the hold path, which judges every head it
+    reads, so a served turn from the refused session drops its withheld stop."""
+    from tests.test_wire_hold import exchange, turn, SUCCESS
+    _pool_of_two(held)
+    held.fake.actions = [REVOKED, SUCCESS]
+    assert exchange(held, in_session(unpooled(turn()))) == REVOKED
+    assert account_switch.switching_on()
+    assert b"answer" in exchange(held, in_session(rotated(turn())))
+    GraceTimer.made[0].fire()
+    assert account_switch.switching_on() and account_switch.off_reason() is None
 
 
 def test_on_the_hold_path_an_enforcement_answer_from_a_replacement_stops_switching(
@@ -315,3 +633,66 @@ def test_a_stop_that_cannot_be_written_still_holds_in_this_process(home, monkeyp
     assert len(told(home)) == 1
     account_switch.set_switching(True)
     assert account_switch.switching_on()
+
+
+# --------------------------------------------------------------------------- #
+# Gaps a mutation sweep found (2026-12-13): each test below kills a mutant of
+# lib/hal/account_switch.py that the whole wire suite let through.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("content", ['{"stopped_by": "operator"}', "[1, 2]", '"off"'])
+def test_a_marker_that_is_no_enforcement_record_names_no_stop(content):
+    """``off_reason`` reads only a stop it wrote itself; other JSON names no reason."""
+    marker = account_switch.off_marker()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(content, encoding="utf-8")
+    assert account_switch.off_reason() is None
+
+
+def test_a_stop_that_fails_inside_holds_the_brake_and_reports_no_stop_made():
+    class Malformed:
+        def fields(self):
+            raise RuntimeError("no fields")
+
+    assert account_switch.stop_for_enforcement(Malformed(), "A") is False
+    assert not account_switch.switching_on()
+
+
+def test_a_long_account_label_is_cut_to_64_characters_in_the_stop_record():
+    assert account_switch.stop_for_enforcement(judged(403, "suspended"), "x" * 100) is True
+    assert account_switch.off_reason()["account"] == "x" * 64
+
+
+def test_the_grace_timer_never_holds_a_stopping_wire_open():
+    """A daemon timer lets the wire exit at once on a restart; a waiting grace would
+    otherwise keep the process up for as long as WITHHOLD_GRACE_SECONDS."""
+    assert account_switch.hold_open("s1", lambda: None, credential="c1") == account_switch.HOLD_OPENED
+    assert GraceTimer.made[-1].daemon is True
+
+
+def test_a_grace_that_cannot_start_leaves_no_dead_wait_behind(monkeypatch):
+    """A later revocation in the same session must open its own wait, never join one
+    whose timer never ran: that wait would never stop switching."""
+    class Broken(GraceTimer):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(account_switch, "_TIMER", Broken)
+    assert account_switch.hold_open("s1", lambda: None, credential="c1") is None
+    monkeypatch.setattr(account_switch, "_TIMER", GraceTimer)
+    assert account_switch.hold_open("s1", lambda: None, credential="c2") == account_switch.HOLD_OPENED
+
+
+def test_the_command_line_turns_switching_back_on(monkeypatch, capsys):
+    """``python -m lib.hal.account_switch on`` is the documented way back after a stop."""
+    account_switch.set_switching(False)
+    monkeypatch.setattr(sys, "argv", ["account_switch", "on"])
+    assert account_switch.main() == 0
+    assert account_switch.switching_on()
+    assert "account switching is on" in capsys.readouterr().out
+
+
+def test_a_long_account_label_is_cut_to_64_characters_in_the_withheld_notice():
+    account_switch.note_withheld(judged(401, "OAuth token has been revoked"), "x" * 100,
+                                 account_switch.WITHHELD_UNPOOLED_ROTATION)
+    told_now = account_switch.NOTICES.recent(1, account_switch.WITHHELD_EVENT)
+    assert told_now and told_now[0].metadata["account"] == "x" * 64

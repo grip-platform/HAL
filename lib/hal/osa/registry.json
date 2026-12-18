@@ -1,5 +1,5 @@
 {
-  "_comment": "osa script registry. α-3a seeded 3 scripts; β-1 adds 10 more. All tier-2+ entries require a capability token at dispatch time (see lib/hal/osa/auth.py). Pattern constraints and max_length are council-mandated for injection-safety.",
+  "_comment": "osa script registry. α-3a seeded 3 scripts; β-1 adds 10 more; music-airplay adds 4 more (AirPlay list/set, playlist playback, Music.app's own volume) for lamp-bridge music scenes. All tier-2+ entries require a capability token at dispatch time (see lib/hal/osa/auth.py). Pattern constraints and max_length are council-mandated for injection-safety.",
   "scripts": {
     "battery_get": {
       "tier": 1,
@@ -486,6 +486,62 @@
         }
       ],
       "timeout_s": 30,
+      "language": "AppleScript"
+    },
+    "music_airplay_list": {
+      "tier": 1,
+      "description": "Return the names of every AirPlay device Music.app can see, comma-separated with no spaces around the commas (e.g. 'Living Room,Kitchen'). Round-trips with music_airplay_set's devices param. Read-only — does not change the current AirPlay selection.",
+      "body": "tell application \"Music\"\n  set deviceNames to name of AirPlay devices\n  set savedDelims to AppleScript's text item delimiters\n  set AppleScript's text item delimiters to \",\"\n  set resultText to deviceNames as text\n  set AppleScript's text item delimiters to savedDelims\n  return resultText\nend tell",
+      "params": [],
+      "timeout_s": 10,
+      "language": "AppleScript"
+    },
+    "music_airplay_set": {
+      "tier": 2,
+      "description": "Set Music.app's current AirPlay output to exactly the named devices. 'devices' is a comma-separated list of AirPlay device names with no spaces around the commas (round-trips with music_airplay_list's output). A name matching no known AirPlay device is silently dropped from the selection, never raises. Returns the resulting device list, comma-separated.",
+      "body": "tell application \"Music\"\n  set savedDelims to AppleScript's text item delimiters\n  set AppleScript's text item delimiters to \",\"\n  set targetNames to every text item of {devices}\n  set AppleScript's text item delimiters to savedDelims\n  set current AirPlay devices to (AirPlay devices whose name is in targetNames)\n  set resultNames to name of current AirPlay devices\n  set AppleScript's text item delimiters to \",\"\n  set resultText to resultNames as text\n  set AppleScript's text item delimiters to savedDelims\n  return resultText\nend tell",
+      "params": [
+        {
+          "name": "devices",
+          "type": "str",
+          "required": true,
+          "pattern": "^[A-Za-z0-9 '\"-]+(?:,[A-Za-z0-9 '\"-]+)*$",
+          "max_length": 300
+        }
+      ],
+      "timeout_s": 15,
+      "language": "AppleScript"
+    },
+    "music_play_playlist": {
+      "tier": 2,
+      "description": "Play a user playlist by name from the start. Returns 'playing <name>' on success or 'playlist not found' if no playlist with that exact name exists — never raises for a missing playlist.",
+      "body": "tell application \"Music\"\n  if exists playlist {name} then\n    play playlist {name}\n    return \"playing \" & {name}\n  else\n    return \"playlist not found\"\n  end if\nend tell",
+      "params": [
+        {
+          "name": "name",
+          "type": "str",
+          "required": true,
+          "pattern": "^[A-Za-z0-9 '-]+$",
+          "max_length": 100
+        }
+      ],
+      "timeout_s": 15,
+      "language": "AppleScript"
+    },
+    "music_volume_set": {
+      "tier": 2,
+      "description": "Set Music.app's own playback volume (0-100) — NOT the system output volume (see volume_set). Returns the level Music.app reports after setting it.",
+      "body": "tell application \"Music\"\n  set sound volume to ({level} as integer)\n  return sound volume as text\nend tell",
+      "params": [
+        {
+          "name": "level",
+          "type": "str",
+          "required": true,
+          "pattern": "^(?:[0-9]|[1-9][0-9]|100)$",
+          "max_length": 3
+        }
+      ],
+      "timeout_s": 5,
       "language": "AppleScript"
     }
   }

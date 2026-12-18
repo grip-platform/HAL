@@ -146,7 +146,10 @@ providers:
     type: cloud
     base_url: https://api.mistral.ai/v1
     api_key_source: keychain:grip-mistral
-    models: [mistral-small-latest, mistral-small-2603, mistral-large-latest, mistral-large-4]
+    models: [mistral-small-latest, mistral-small-2603, mistral-large-latest, mistral-large-4, mistral-5-nano, mistral-5-flash]
+    # mistral-5-nano and mistral-5-flash appended LAST on 2026-12-17, so no
+    # one-token qualifier that names an older id moves. Their mistral-5-0-*
+    # aliases are served and priced but deliberately not extra resolver entries.
     # mistral-small-2603 and mistral-large-4 added 2026-11-24 (/dogfood-domain,
     # Phase 2 family 7), matching GRIP's config/model_catalog.yaml. See that
     # repo's providers.yaml for the full sourcing note (docs.mistral.ai/inference/
@@ -156,13 +159,19 @@ providers:
     type: cloud
     base_url: https://openrouter.ai/api/v1
     api_key_source: keychain:grip-openrouter
-    models: [openai/gpt-5.6-sol, openai/gpt-5.6-terra, openai/gpt-5.6-luna, google/gemma-4-31b-it, google/gemma-4-26b-a4b-it, meta-llama/llama-4-maverick]
+    # The final three ids are address-only anchors researched 2026-12-13.
+    # Public endpoint health is not account-Served or WORKING evidence.
+    models: [openai/gpt-5.6-sol, openai/gpt-5.6-terra, openai/gpt-5.6-luna, google/gemma-4-31b-it, google/gemma-4-26b-a4b-it, meta-llama/llama-4-maverick, minimax/minimax-m4, amazon/ergo-1.0, qwen/qwen4-35b-a3b]
 
   - name: openai
     type: cloud
     base_url: https://api.openai.com/v1
     api_key_source: keychain:hal-openai
-    models: [gpt-6.2-astra, gpt-6.2-sol, gpt-6-astra, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-4o, gpt-4o-mini, o3-mini]
+    models: [gpt-6.2-astra, gpt-6.2-sol, gpt-6-astra, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-4o, gpt-4o-mini, o3-mini, gpt-6.3-astra]
+    # gpt-6.3-astra appended 2026-12-13 as an address-only anchor. The first
+    # element is unchanged. Account-Served was confirmed by authenticated
+    # GET /models at 2026-12-15T00:52:39Z; WORKING was confirmed by an exact
+    # direct chat completion at 2026-12-15T21:35:14Z.
     # gpt-6.2-astra and gpt-6.2-sol added 2026-11-24: launched 2026-11-17
     # (dogfood-domain family 8). developers.openai.com/api/docs/models/
     # gpt-6.2-astra (and -sol), read 2026-11-24: 1.05M context (922K max

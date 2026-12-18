@@ -485,6 +485,9 @@ def _fix_request_body(
         body.setdefault("max_completion_tokens", legacy)
     for locked in locked_sampling_params(model):
         body.pop(locked, None)
+    effort = str(body.get("reasoning_effort", "") or "").strip().lower()
+    if effort and effort in refused_reasoning_efforts(model):
+        body.pop("reasoning_effort", None)
     _apply_reasoning_control(body, flags, reasoning_control(model))
     return body
 

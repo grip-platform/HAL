@@ -9,12 +9,23 @@
 #   address          provider/model-name (matches parse_model_address())
 #   tier             free | cheap | mid | premium | frontier | subscription | local
 #   paid             true if pay-per-token, false if free or flat-fee
-#   modality         text | text+vision | text+audio | multimodal
-#   context_window   integer tokens (input window)
-#   tags             list of capability hints (frontier, fast, reasoning,
-#                    coding, vision, multilingual, creative, long-context)
+#   modality         text | text+vision | text+audio | text+vision+video |
+#                    text+vision+audio | multimodal
+#   context_window   integer tokens (documented input window, not a runtime proof)
+#   tags             list of capability hints; examples include frontier, fast,
+#                    reasoning, coding, vision, multilingual, creative,
+#                    long-context, local, open-weight, uncensored, heretic,
+#                    mixture-of-experts
 #   strengths        bullet list — what this model is *best* at
-#   description      one paragraph — when to pick this model
+#   parameters       optional inline map of published billions of weights;
+#                    keys: total, active, vision_encoder
+#   description      one paragraph — when to pick this model and the scope of
+#                    any Working evidence; keep probe measurements in docs/measurements/
+#   evidence_documented       confirmed | unverified — source documentation checked
+#   evidence_served_public    confirmed | not_claimed | unverified — public service listing
+#   evidence_account_served   confirmed | unverified — exact account/local listing probed
+#   evidence_working          confirmed | unverified — scoped runtime path probed;
+#                             confirmation never implies unprobed modalities or limits
 #
 # Tier semantics:
 #   subscription  flat-fee plan (e.g. Anthropic Pro/Max via OAuth) —
@@ -26,7 +37,9 @@
 #   free          actually free (or local — see local tier)
 #   local         runs on the user's hardware, no network egress
 #
-# Adding a model: also confirm the bare ID is listed in providers.yaml.
+# Adding a model: also confirm the bare ID is listed in providers.yaml, except
+# for auto-discovered local providers such as Ollama (`models: auto`), which
+# deliberately need no provider-specific model pins.
 # Removing a model: keep this file in sync with providers.yaml.
 
 models:
@@ -556,6 +569,41 @@ models:
       Free tier; implicit caching only. Listed, not a default: no chain, pin, or
       seat names it.
 
+  - address: openai/gpt-6.3-astra
+    tier: frontier
+    paid: true
+    modality: text+vision
+    context_window: 1050000
+    evidence_documented: confirmed
+    evidence_served_public: not_claimed
+    evidence_account_served: confirmed
+    evidence_working: confirmed
+    tags: [frontier, reasoning, coding, vision, long-context, computer-use, agentic]
+    strengths:
+      - 1.05M context window (922K maximum input), 128K maximum output
+      - Tool calling via the Responses API; reasoning effort low/medium/high/xhigh/max
+      - Standard short-request pricing $8 input / $40 output per MTok
+    description: >
+      Released 2026-12-11; knowledge cutoff 2026-05-18 (OpenAI model,
+      migration and changelog pages, read 2026-12-13). Documented;
+      public serving is not claimed for the direct OpenAI account.
+      Account-Served and WORKING: CONFIRMED. The exact ID appeared in an
+      authenticated list of 94 IDs at 2026-12-15T00:52:39Z. An explicitly
+      authorised direct Chat Completions request at 2026-12-15T21:35:14Z
+      returned gpt-6.3-astra, finish stop and text OK, with 11 prompt and
+      4 completion tokens. No usage.cost was returned, so no vendor charge
+      is inferred. Explicit address only: no default, routing chain,
+      council seat, judge or launch pin names it.
+      Standard pricing (developers.openai.com/api/docs/pricing, read
+      2026-12-13): through 272,000 prompt tokens $8/1M input, $40/1M output,
+      $0.40/1M cache reads and $10/1M 30-minute cache writes; above 272,000
+      the whole request reprices to $16 / $60 / $0.80 / $20. The 12-hour
+      cache-write rates ($20 / $40) do not fit the four-field cost tracker.
+      Reasoning effort supports low, medium, high, xhigh and max; none is not
+      supported. No model-specific temperature, top_p or logprobs refusal was
+      found: NOT DOCUMENTED, so the older GPT-6 sampling lock is not inherited.
+      API ID: gpt-6.3-astra.
+
   - address: openai/gpt-6.2-astra
     tier: frontier
     paid: true
@@ -970,6 +1018,92 @@ models:
   # MID TIER (balanced workhorses)
   # ────────────────────────────────────────────────────────────────
 
+  - address: openrouter/minimax/minimax-m4
+    tier: premium
+    paid: true
+    modality: text
+    context_window: 1000000
+    evidence_documented: confirmed
+    evidence_served_public: confirmed
+    evidence_account_served: unverified
+    evidence_working: unverified
+    tags: [reasoning, coding, agentic, long-context, passthrough]
+    strengths:
+      - 1M OpenRouter context and 524,288 advertised maximum completion
+      - Mandatory thinking for long agentic and coding work
+      - OpenRouter starting price $0.80 input / $3.10 output per MTok
+    description: >
+      MiniMax M4 through OpenRouter (direct vendor id MiniMax-M4; MiniMax
+      invocation/pricing pages and OpenRouter public model/endpoint catalogues,
+      read 2026-12-13). Documented and SERVED-PUBLIC: endpoint status 0 is
+      public catalogue health, not account access or a completion.
+      Account-Served and WORKING: UNVERIFIED. Explicit address only: no
+      default, routing chain, council seat, judge or launch pin names it.
+      Advertised starting price: $0.80/1M input, $3.10/1M output and $0.05/1M
+      cache reads; no universal cache-write price is published. OpenRouter
+      advertises 1,000,000 context and 524,288 maximum completion; the direct
+      API's 262,144 output maximum is a different surface. Thinking is
+      mandatory: the exact direct API rejects thinking.type=disabled and
+      reasoning_effort=none with HTTP 400. Direct fixed sampling values are not
+      copied onto OpenRouter. Route ID: minimax/minimax-m4.
+
+  - address: openrouter/amazon/ergo-1.0
+    tier: premium
+    paid: true
+    modality: text
+    context_window: 1048576
+    evidence_documented: confirmed
+    evidence_served_public: confirmed
+    evidence_account_served: unverified
+    evidence_working: unverified
+    tags: [reasoning, coding, agentic, long-context, passthrough]
+    strengths:
+      - 1,048,576 OpenRouter context and 131,072 maximum completion
+      - AWS model card marks the direct amazon.ergo-1.0 id Active
+      - OpenRouter starting price $1 input / $3 output per MTok
+    description: >
+      Amazon Ergo 1.0 through OpenRouter (direct Bedrock id amazon.ergo-1.0;
+      AWS model card Active, launched 2026-12-01; AWS and OpenRouter public
+      model/endpoint pages, read 2026-12-13). Documented and SERVED-PUBLIC:
+      returned endpoint status 0 is public catalogue health only.
+      Account-Served and WORKING: UNVERIFIED. Explicit address only: no
+      default, routing chain, council seat, judge or launch pin names it.
+      Advertised starting price and Bedrock Global rates: $1/1M input, $3/1M
+      output, $0.03/1M cache reads and $1.25/1M Global 30-minute cache writes.
+      US rates ($1.10 / $3.30 / $0.033) and third-party endpoint prices stay
+      distinct. Third-party context and output limits vary. AWS Chat
+      Completions documents HTTP 400 for reasoning effort none, so the generic
+      fixer omits none only for this exact model. Route ID: amazon/ergo-1.0.
+
+  - address: openrouter/qwen/qwen4-35b-a3b
+    tier: cheap
+    paid: true
+    modality: text
+    context_window: 1048576
+    evidence_documented: confirmed
+    evidence_served_public: confirmed
+    evidence_account_served: unverified
+    evidence_working: unverified
+    tags: [reasoning, coding, open-weight, long-context, passthrough]
+    strengths:
+      - 1,048,576 OpenRouter context; top_provider maximum completion 65,536
+      - Fourteen public endpoint variants across twelve providers
+      - Darkbloom int4 starting price $0.024 input / $0.144 output per MTok
+    description: >
+      Alibaba Qwen4 35B A3B through OpenRouter (direct id qwen4-35b-a3b;
+      Alibaba model/release/pricing pages and OpenRouter public model/endpoint
+      catalogues, read 2026-12-13). Documented and SERVED-PUBLIC: all fourteen
+      returned variants across twelve providers had endpoint status 0, which is
+      public catalogue health only. Account-Served and WORKING: UNVERIFIED.
+      Explicit address only: no default, routing chain, council seat, judge or
+      launch pin names it. The advertised starting price belongs to Darkbloom
+      int4: $0.024/1M input, $0.144/1M output and $0.0012/1M cache reads. It is
+      route-specific, so generic direct-Qwen and OpenRouter addresses remain
+      unpriced. Direct Singapore rates ($0.06 / $0.36 / $0.003) stay distinct.
+      The 65,536 top_provider output limit matches the starting endpoint;
+      endpoint maxima range from 32,768 to 943,718, and direct limits are not
+      universal OpenRouter limits. Route ID: qwen/qwen4-35b-a3b.
+
   - address: openrouter/google/gemma-4-31b-it
     tier: mid
     paid: true
@@ -1233,6 +1367,62 @@ models:
       the family. Weakness: no published maximum-output-tokens figure;
       priced above every other Mistral text model.
 
+  - address: mistral/mistral-5-nano
+    tier: cheap
+    paid: true
+    modality: text+vision
+    context_window: 1048576
+    parameters: {total: 95.2, active: 6.7, vision_encoder: 1.6}
+    evidence_documented: confirmed
+    evidence_served_public: confirmed
+    evidence_account_served: confirmed
+    evidence_working: confirmed
+    tags: [cheap, fast, reasoning, vision, long-context, mixture-of-experts]
+    strengths:
+      - Open-weight MoE for high-volume, latency- and cost-sensitive workloads
+      - 1,048,576-token context and 262,144-token maximum output
+      - $0.105 input / $0.0125 cached input / $0.30 output per MTok
+    description: >
+      Mistral 5 Nano is the smallest Mistral 5 tier, with text/image input,
+      reasoning output, function calling and an optional reasoning control.
+      Its primary model page publishes the structured weight figures above;
+      model and pricing pages were read 2026-12-17. Nano and mistral-5-0-nano
+      each returned HTTP 200 on a live text completion that day. The shared
+      mistral-large-4 and nonsense-id controls are recorded in
+      audit/mistral-5-onboarding-2026-12-17.json. WORKING covers text only,
+      not vision, tools or the advertised context/output limits. Explicit
+      address only: no default, routing chain, fallback, tier chain, council
+      seat, judge or launch pin names it. Public preview; no knowledge cutoff
+      is asserted. Source: docs.mistral.ai/llms/models/mistral-5-nano/.
+
+  - address: mistral/mistral-5-flash
+    tier: mid
+    paid: true
+    modality: text+vision
+    context_window: 1048576
+    parameters: {total: 422.1, active: 24.1, vision_encoder: 1.6}
+    evidence_documented: confirmed
+    evidence_served_public: confirmed
+    evidence_account_served: confirmed
+    evidence_working: confirmed
+    tags: [fast, reasoning, coding, vision, long-context, mixture-of-experts]
+    strengths:
+      - Open-weight MoE for agentic and coding workloads
+      - 1,048,576-token context and 262,144-token maximum output
+      - $0.21 input / $0.025 cached input / $0.60 output per MTok
+    description: >
+      Mistral 5 Flash is the larger Mistral 5 tier for agentic and coding work,
+      with text/image input, reasoning output and function calling. Its primary
+      model page supplies the structured weight figures above; model and pricing
+      pages were read 2026-12-17. Live probes completed text chats through Flash
+      and mistral-5-0-flash that day, with the same positive and nonsense-id
+      controls as Nano in audit/mistral-5-onboarding-2026-12-17.json. WORKING is
+      limited to those text completions: vision, tools and advertised
+      context/output limits remain unprobed. Explicit address only: no default,
+      routing chain, fallback, tier chain, council seat, judge or launch pin
+      names it. Public preview; no knowledge cutoff is asserted. Source:
+      docs.mistral.ai/llms/models/mistral-5-flash/.
+
   # ────────────────────────────────────────────────────────────────
   # LOCAL TIER (runs on your hardware, no network egress)
   # ────────────────────────────────────────────────────────────────
@@ -1252,6 +1442,119 @@ models:
       The flagship local model. Pulls down via `ollama pull gemma4:26b`,
       then runs on your machine — no API key, no rate limits, no
       data leaving your network. Best local default.
+
+  - address: ollama/qwen3.6-35b-a3b-uncensored-hauhaucs-aggressive:q4_k_m
+    tier: local
+    paid: false
+    modality: text+vision+video
+    context_window: 262144
+    evidence_documented: confirmed
+    evidence_served_public: not_claimed
+    evidence_account_served: unverified
+    evidence_working: unverified
+    tags: [local, open-weight, uncensored, multimodal, mixture-of-experts]
+    strengths:
+      - MoE build with about 3B active parameters
+      - Documented 262K context and image/video input
+      - Explicit Q4_K_M alias pins the documented quantisation
+    description: >
+      Pick this MoE build only by its explicit Ollama address. Source:
+      https://huggingface.co/HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive
+      Files: Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf (21GB)
+      and mmproj-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-f16.gguf (899MB).
+      Image/video input, practical context, tools, refusal behaviour, capability
+      retention and runtime performance are unverified; no local RAM fit is asserted.
+
+  - address: ollama/gemma-4-e4b-it-heretic:q4_k_m-imat
+    tier: local
+    paid: false
+    modality: text+vision+audio
+    context_window: 131072
+    evidence_documented: confirmed
+    evidence_served_public: not_claimed
+    evidence_account_served: unverified
+    evidence_working: unverified
+    tags: [local, open-weight, uncensored, multimodal, heretic]
+    strengths:
+      - Documented image and audio input
+      - 131072-token documented context
+      - Explicit Q4_K_M-imat alias pins the documented quantisation
+    description: >
+      Pick this build only by its explicit Ollama address. Source:
+      https://huggingface.co/spale04/gemma-4-E4B-it-heretic-GGUF
+      Files: gemma-4-E4B-it-heretic-Q4_K_M-imat.gguf (5.30GB) and
+      mmproj-gemma-4-E4B-it-heretic-F16.gguf (0.99GB). Image/audio input,
+      practical context, tools, refusal behaviour, capability retention and
+      runtime performance are unverified; no local RAM fit is asserted.
+
+  - address: ollama/qwen3.5-9b-heretic:q4_k_m
+    tier: local
+    paid: false
+    modality: text+vision
+    context_window: 262144
+    evidence_documented: confirmed
+    evidence_served_public: not_claimed
+    evidence_account_served: unverified
+    evidence_working: unverified
+    tags: [local, open-weight, uncensored, multimodal, heretic]
+    strengths:
+      - Quality-focused selection among these documented builds
+      - Documented 262K context and image input
+      - Explicit Q4_K_M alias pins the documented quantisation
+    description: >
+      Pick this quality-focused build only by its explicit Ollama address. Source:
+      https://huggingface.co/darrellbest/Qwen3.5-9B-Heretic-GGUF
+      Files: Qwen3.5-9B-Heretic-Q4_K_M.gguf (5.78GB) and
+      Qwen3.5-9B-Heretic-mmproj-F16.gguf (0.92GB). Image input, practical context,
+      tools, refusal behaviour, capability retention and runtime performance are
+      unverified; no local RAM fit is asserted.
+
+  - address: ollama/qwen3.5-2b-uncensored-hauhaucs-aggressive:q4_k_m
+    tier: local
+    paid: false
+    modality: text+vision+video
+    context_window: 262144
+    evidence_documented: confirmed
+    evidence_served_public: not_claimed
+    evidence_account_served: unverified
+    evidence_working: unverified
+    tags: [local, open-weight, uncensored, multimodal]
+    strengths:
+      - Smallest selection among these documented builds
+      - Documented 262K context and image/video input
+      - Explicit Q4_K_M alias pins the documented quantisation
+    description: >
+      Pick this smallest build only by its explicit Ollama address. Source:
+      https://huggingface.co/HauhauCS/Qwen3.5-2B-Uncensored-HauhauCS-Aggressive
+      Files: Qwen3.5-2B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf (1.2GB) and
+      mmproj-Qwen3.5-2B-Uncensored-HauhauCS-Aggressive-f16.gguf (638MB).
+      Image/video input, practical context, tools, refusal behaviour, capability
+      retention and runtime performance are unverified; no local RAM fit is asserted.
+
+  - address: ollama/qwen3.5-4b-uncensored-hauhaucs-aggressive:q4_k_m
+    tier: local
+    paid: false
+    modality: text+vision+video
+    context_window: 262144
+    evidence_documented: confirmed
+    evidence_served_public: not_claimed
+    evidence_account_served: confirmed
+    evidence_working: confirmed
+    tags: [local, open-weight, uncensored, multimodal]
+    strengths:
+      - Overall selection among these documented builds
+      - Documented 262K context and image/video input
+      - Explicit Q4_K_M alias pins the documented quantisation
+    description: >
+      Pick this overall selection only by its explicit Ollama address, with Working
+      evidence covering local text completion only. The publisher card at
+      https://huggingface.co/HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive/tree/c09cdbcdb1fefad6d335809d445621b5f5ba0c6e
+      documents 262K context and image/video input. Files:
+      Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf (2.6GB) and
+      mmproj-Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-BF16.gguf (645MB).
+      Image/video input, practical 262K-context operation, tool calling, refusal
+      behaviour and capability retention remain unproven. Probe record:
+      docs/measurements/2026-12-14-local-uncensored-4b.md.
 
   - address: ollama/gemma4:e4b
     tier: local

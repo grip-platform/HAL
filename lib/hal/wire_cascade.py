@@ -861,13 +861,42 @@ class Attempts:
                     pass
 
 
+def _unusable(reason, exc=None):
+    """What :meth:`Sessions.bound` returns for a binding file it cannot use.
+
+    Never cached. ``reason`` is ``binding_unreadable`` (a read error) or
+    ``binding_damaged`` (bad JSON, or JSON that is not a binding). The detail
+    names the cause -- the exception's class, its errno and the errno's name,
+    or ``not_a_binding`` -- and never the file's content.
+    """
+    import errno
+    detail = {'error': type(exc).__name__ if exc is not None else 'not_a_binding'}
+    number = getattr(exc, 'errno', None)
+    if isinstance(number, int):
+        detail['errno'] = number
+        if number in errno.errorcode:
+            detail['errno_name'] = errno.errorcode[number]
+    return {'invalid': True, 'reason': reason, 'detail': detail}
+
+
+def _valid_binding(value):
+    """True for a binding as :meth:`Sessions.bind` writes one: a target that
+    names a provider and a model. Anything else is a damaged file."""
+    target = value.get('target') if isinstance(value, dict) else None
+    return (isinstance(target, dict) and isinstance(target.get('provider'), str)
+            and isinstance(target.get('model'), str))
+
+
 class Sessions:
     """Small atomic bindings under HAL_HOME; no credentials or conversation text.
 
     Bindings and the paused flag both live on disk, under the same root, so a
     wire restart -- or a second wire process mid provider-migration -- reads
-    the same state. A binding is cached once read (it never changes once set);
-    ``paused`` is read fresh every call, since a sibling process can flip it.
+    the same state. A valid binding is cached once read (it never changes once
+    set). A failed read or a damaged file is never cached: it is read again on
+    the next call, so a passing error clears by itself and a repaired file
+    counts without a restart. ``paused`` is read fresh every call, since a
+    sibling process can flip it.
     """
     def __init__(self):
         import os
@@ -902,19 +931,27 @@ class Sessions:
                 os.unlink(name)
 
     def bound(self, session):
+        """The session's binding; None when it has none; or, when its file exists
+        but cannot be used, an :func:`_unusable` marker naming why. Only a valid
+        binding enters the cache."""
         import json
         if not session:
             return None
         with self.lock:
-            if session not in self.bindings:
-                try:
-                    value = json.loads(self._path(session).read_text(encoding="utf-8"))
-                    self.bindings[session] = value if isinstance(value, dict) and 'target' in value else {'invalid': True}
-                except FileNotFoundError:
-                    return None
-                except (OSError, ValueError):
-                    self.bindings[session] = {'invalid': True}
-            return self.bindings[session]
+            if session in self.bindings:
+                return self.bindings[session]
+            try:
+                value = json.loads(self._path(session).read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                return _unusable('binding_unreadable', exc)
+            except ValueError as exc:
+                return _unusable('binding_damaged', exc)
+            if not _valid_binding(value):
+                return _unusable('binding_damaged')
+            self.bindings[session] = value
+            return value
 
     def bind(self, session, target):
         import json
@@ -950,13 +987,17 @@ class Sessions:
 
 
 def serve_bound(proxy, client, request):
-    """Intercept before any account switching, spend refusal, hold or Anthropic dial."""
-    import json
+    """Intercept before any account switching, spend refusal, hold or Anthropic dial.
+
+    A bound session never goes back to Anthropic. A binding the wire cannot use
+    is no usage limit, so it never gets the usage-limit answer (ADR-0016
+    decision 3): :func:`_answer_unusable` sends a 503 that Claude Code retries
+    by itself, and the retry reads the binding and the config again.
+    """
     import time
-    from dataclasses import asdict
-    from lib.hal import wire_proxy as w, wire_hold
+    from lib.hal import wire_proxy as w
     from lib.hal.gateway_witness import session_id_from_headers
-    from lib.hal.wire_classify import classify, request_json, RouteClass
+    from lib.hal.wire_classify import classify, RouteClass
     session = session_id_from_headers(request.headers)
     binding = proxy._w4_sessions.bound(session)
     if not binding or request.parts[0].upper() != 'POST' or w.request_path(request.parts[1]) != '/v1/messages':
@@ -970,29 +1011,88 @@ def serve_bound(proxy, client, request):
         return False
     ex = w._Exchange('POST', request.parts[1], request.headers, time.monotonic(),
                      route=RouteClass.INFERENCE, body=body, wire_body=raw)
+    target, label, refusal = _bound_target(binding)
+    if target is None:
+        return _answer_unusable(proxy, client, ex, label, refusal)
+    return _serve_sticky(proxy, client, ex, target)
+
+
+def _bound_target(binding):
+    """``(target, label, None)`` for the configured target a binding names.
+
+    Otherwise ``(None, label, refusal)``: the label the binding names, or None
+    when its file could not be used, and a refusal whose reason and detail name
+    the real cause for the audit row. The config is read on every call.
+    """
+    import json
+    from dataclasses import asdict
+    if binding.get('invalid'):
+        return None, None, policy.Refused(binding['reason'], detail=binding['detail'])
+    wanted = binding['target']
+    label = wanted['provider'] + '/' + wanted['model']
+    targets = configured_targets()
+    target = next((t for t in targets if json.loads(json.dumps(asdict(t))) == wanted), None)
+    if target is None:
+        return None, label, policy.Refused('binding_unmatched', detail={'configured': len(targets)})
+    return target, label, None
+
+
+def _answer_unusable(proxy, client, ex, label, refusal):
+    """Answer a turn whose binding the wire cannot use. Nothing is sent to any
+    provider: the audit row and a 503 name the real cause instead."""
+    from lib.hal import wire_proxy as w
+    _record(proxy, ex, label, refusal, 'sticky_failure')
+    message = _unusable_message(str(refusal), label, refusal.detail)
+    client.sock.sendall(w._error_response(503, 'Service Unavailable', message))
+    ex.status, ex.completed = 503, True
+    proxy._record(ex)
+    return True
+
+
+def _unusable_message(reason, label, detail):
+    """The 503's text: HAL's wire, the real cause, and what clears it."""
+    if reason == 'binding_unmatched':
+        # Every field must match, the catalogue's context window included, so
+        # the remedy names no one field and no one config path (HAL_W4_CONFIG).
+        return (f'HAL wire: this session moved to {label}, and no configured W4 target '
+                f"matches every field of it now ({detail['configured']} configured); "
+                'nothing was sent. A moved session never goes back to api.anthropic.com: '
+                'restore that exact target, context window included, in the W4 config.')
+    cause = detail['error']
+    if 'errno' in detail:
+        cause += f", errno {detail['errno']} {detail.get('errno_name', '')}".rstrip()
+    if reason == 'binding_unreadable':
+        return (f"HAL wire: could not read this session's provider binding ({cause}), so it "
+                'cannot tell whether the session moved provider; nothing was sent anywhere. '
+                'A retry reads the binding again.')
+    return (f"HAL wire: this session's provider binding is damaged ({cause}), so it cannot "
+            'tell where the session belongs; nothing was sent anywhere. Repair or remove '
+            'the file in state/hal/w4-sessions.')
+
+
+def _serve_sticky(proxy, client, ex, target):
+    """Serve a bound turn on its own target, or send the exhaustion answer."""
+    from lib.hal import wire_hold
+    from lib.hal.wire_classify import request_json
     entered = proxy._cap.try_enter()
     try:
         if not entered:
             raise policy.Refused('capacity')
-        if body.overflow or raw.overflow:
+        if ex.body.overflow or ex.wire_body.overflow:
             raise policy.Refused('overflow')
-        payload = request_json(request.headers, body.value())
+        payload = request_json(ex.headers, ex.body.value())
         if payload is None:
             raise policy.Refused('fields')
-        target = next((t for t in configured_targets() if json.loads(json.dumps(asdict(t))) == binding.get('target')), None)
-        if target is None:
-            raise policy.Refused('binding')
         if _serve(proxy, client, ex, payload, [target], sticky=True):
             return True
     except policy.Refused as exc:
-        t = binding.get('target', {})
-        _record(proxy, ex, t.get('provider', '') + '/' + t.get('model', ''), exc, 'sticky_failure')
+        _record(proxy, ex, target.label, exc, 'sticky_failure')
     finally:
         if entered:
             proxy._cap.leave()
         if ex.client_started:
             proxy._record(ex)
-    reset = wire_hold.exhaustion(proxy, request.headers)[1]
+    reset = wire_hold.exhaustion(proxy, ex.headers)[1]
     client.sock.sendall(wire_hold.exhaustion_response(reset))
     ex.status, ex.completed = 429, True
     proxy._record(ex)

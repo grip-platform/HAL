@@ -1,10 +1,16 @@
 """Tests for HAL local provider discovery."""
+import json
 import os
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
-from lib.hal.discovery import discover_local_providers, _probe, _build_local_config
+from lib.hal.discovery import (
+    _build_local_config,
+    _fetch_models,
+    _probe,
+    discover_local_providers,
+)
 from lib.hal.types import ProviderType
 
 
@@ -32,6 +38,29 @@ class TestBuildLocalConfig(unittest.TestCase):
         self.assertEqual(config.name, "ollama")
         self.assertEqual(config.type, ProviderType.LOCAL)
         self.assertTrue(config.auto_discover_models)
+
+
+class TestFetchModels(unittest.TestCase):
+
+    @patch("lib.hal.discovery.urllib.request.urlopen")
+    def test_ollama_preserves_quantised_alias(self, mock_urlopen):
+        alias = "qwen3.5-4b-uncensored-hauhaucs-aggressive:q4_k_m"
+        mock_resp = MagicMock()
+        mock_resp.__enter__ = lambda s: s
+        mock_resp.__exit__ = MagicMock(return_value=False)
+        mock_resp.read.return_value = json.dumps({
+            "models": [{"name": alias}],
+        }).encode("utf-8")
+        mock_urlopen.return_value = mock_resp
+
+        models = _fetch_models("http://localhost:11434", "/api/tags", "ollama")
+        self.assertEqual(models, [alias])
+
+        config = _build_local_config(
+            "ollama", "http://localhost:11434", "/api/tags", models=models,
+        )
+        self.assertEqual(config.models, [alias])
+        self.assertEqual(mock_urlopen.call_count, 1)
 
 
 class TestDiscoverLocalProviders(unittest.TestCase):

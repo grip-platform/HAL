@@ -7,7 +7,8 @@ replayed. The existing in-flight cap bounds held turns. No tokens enter telemetr
 480 seconds leaves 120 seconds below the launcher timeouts; Claude tolerated 660
 seconds of pings in tools/wire-matrix/RESULTS.md. A terminal in-band error triggers
 Claude's non-streaming fallback. That matching request receives a one-use native
-usage-limit 429, carrying the earliest reset only when the ledger knows it.
+usage-limit 429. It carries the earliest known reset only when every account is
+spent: a budget that runs out on failed connections or upstream errors is not a cap.
 """
 from __future__ import annotations
 
@@ -534,7 +535,11 @@ class Hold:
                 return
             self._loop()
         except BudgetExpired:
-            self.fail("budget", exhaustion(self.proxy, self.ex.headers)[1])
+            # A reset promises the end of a cap, so name one only when every account
+            # is spent. A budget that runs out on failed connections or upstream
+            # errors is not a cap, whatever reset the ledger happens to know.
+            spent, reset = exhaustion(self.proxy, self.ex.headers)
+            self.fail("budget", reset if spent else None)
         except (OSError, ValueError, self.w._WireProtocolError):
             # The request might have been accepted. NEVER retry this path.
             if self.ex.client_started and self.started is None:

@@ -16,6 +16,49 @@ from lib.hal.decide.contract import DecisionModel, ProviderSpec
 
 CONFIG_ENV = "HAL_DECISION_MODELS"
 DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "decision_models.yaml"
+PIN_ALIASES = ("jev-latest", "jev-preview")
+
+
+def check_pin() -> Tuple[int, list]:
+    """``(exit status, one line per alias)``: 0 none moved, 1 one moved, 2 cannot tell.
+
+    TypeSafe's free model list names each alias with a release date and no target
+    version (measured 2026-10-17), so a moved alias shows as a release date other
+    than the one pinned. A definite move outranks an alias that cannot be read,
+    so a drift is never hidden behind an UNKNOWN beside it.
+    """
+    from lib.hal.decide.typesafe import model_releases
+
+    unavailable = [f"{alias}: UNKNOWN (pin check unavailable)" for alias in PIN_ALIASES]
+    try:
+        providers, models = load()
+        listed = model_releases(providers["typesafe"])
+        verdicts = [_alias_verdict(alias, models[alias], listed.get(alias)) for alias in PIN_ALIASES]
+    except Exception:  # noqa: BLE001 -- configuration errors must not leak arbitrary text
+        return 2, unavailable
+    codes = {code for code, _ in verdicts}
+    return (1 if 1 in codes else max(codes)), [line for _, line in verdicts]
+
+
+def _instant(text: Optional[str]):
+    """``text`` as a timezone-aware instant, or None. "+00:00" and "Z" name the
+    same instant, so the pin compares instants, not spellings (Codex on HAL#775)."""
+    from datetime import datetime
+
+    try:
+        moment = datetime.fromisoformat(text) if text else None
+    except ValueError:
+        return None
+    return moment if moment is not None and moment.tzinfo is not None else None
+
+
+def _alias_verdict(alias: str, model: DecisionModel, released: Optional[str]) -> Tuple[int, str]:
+    pinned, listed = _instant(model.pinned_release), _instant(released)
+    if pinned is None or listed is None or model.provider != "typesafe":
+        return 2, f"{alias}: UNKNOWN (pinned or listed release unavailable)"
+    if listed != pinned:
+        return 1, f"{alias}: DRIFT (released {released}; pinned {model.pinned_release})"
+    return 0, f"{alias}: OK (released {released}, as pinned)"
 
 
 class CatalogError(ValueError):
@@ -70,7 +113,8 @@ def _provider(name: str, spec: dict, target: Path) -> ProviderSpec:
 def _model(mid: str, spec: dict, providers: dict, target: Path) -> DecisionModel:
     if not isinstance(spec, dict) or spec.get("provider") not in providers:
         raise CatalogError(f"{target}: model {mid!r} names no provider declared there")
-    return DecisionModel(id=str(mid), provider=spec["provider"], pinned=str(spec.get("pinned") or ""))
+    return DecisionModel(id=str(mid), provider=spec["provider"], pinned=str(spec.get("pinned") or ""),
+                         pinned_release=str(spec.get("pinned_release") or ""))
 
 
 def _usd(value) -> Decimal:

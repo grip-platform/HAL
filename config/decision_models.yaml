@@ -34,7 +34,12 @@ models:
     # sets the result's "drifted" flag, so a threshold tuned on this version
     # is not trusted silently on the next.
     pinned: jev-1.13.0
+    # The release date GET /v1/models listed for this alias on 2026-10-17. The
+    # list names no target version, so a moved alias shows only as a new release
+    # date: python -m lib.hal.decide models --check-pin compares the two.
+    pinned_release: "2026-09-10T18:38:01.391457+00:00"
   jev-preview:
     provider: typesafe
     # No pin, on purpose: the version it serves has not been observed yet, so no
     # drift is checked for it. A model without "pinned" never sets "drifted".
+    pinned_release: "2026-09-10T18:39:06.057655+00:00"

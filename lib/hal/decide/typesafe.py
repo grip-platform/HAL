@@ -103,11 +103,11 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _no_proxy_transport(url: str, data: bytes, headers: dict, timeout: float) -> Outcome:
-    """POST ``data`` with proxies disabled and redirects refused. Any HTTP answer is
+def _no_proxy_transport(url: str, data: Optional[bytes], headers: dict, timeout: float) -> Outcome:
+    """POST ``data`` (GET when None) with proxies disabled and redirects refused. Any HTTP answer is
     returned; no answer raises."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects())
-    request = urllib.request.Request(url, data=data, method="POST", headers=headers)
+    request = urllib.request.Request(url, data=data, method="GET" if data is None else "POST", headers=headers)
     try:
         with opener.open(request, timeout=timeout) as response:
             return response.status, dict(response.headers), response.read()
@@ -120,6 +120,64 @@ def _resolve_key(source: str) -> Optional[str]:
     from lib.hal.providers.openai_compat import _resolve_api_key
     key = _resolve_api_key(source)
     return key if key and key != source and key.isprintable() and " " not in key else None
+
+
+#: A release date as TypeSafe's model list writes it: "2026-09-10T18:38:01.391457+00:00".
+_RELEASE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
+
+
+def _models_url(endpoint: str) -> str:
+    """The model list beside the decision endpoint, on the SAME scheme and host:
+    ``https://api.typesafe.ai/v1/systemone`` -> ``https://api.typesafe.ai/v1/models``.
+    Splitting the string instead sent a root endpoint's request, and the key, to a
+    host named "models" (Codex on HAL#775). ``""`` when the endpoint names no host."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(endpoint)
+    if not parts.scheme or not parts.netloc:
+        return ""
+    parent = parts.path.rstrip("/").rsplit("/", 1)[0]
+    return urlunsplit((parts.scheme, parts.netloc, parent + "/models", "", ""))
+
+
+def model_releases(spec: ProviderSpec) -> dict:
+    """Alias -> release date from TypeSafe's free ``GET /v1/models``; ``{}`` when unreadable.
+
+    The list's real shape, read 2026-10-17, is ``{"models": [{"name": "jev-latest",
+    "description": ..., "release_date": "2026-09-10T18:38:01.391457+00:00"}, ...]}``.
+    It names no target version, so a moved alias shows only as a new release date.
+    Never propagates the key or a vendor exception: any surprise reads as unreadable.
+    """
+    try:
+        key = _resolve_key(spec.key_source)
+        url = _models_url(spec.endpoint)
+        if not key or not url:
+            return {}
+        status, _, raw = _no_proxy_transport(
+            url, None, {"Authorization": f"Bearer {key}", "Accept": "application/json"},
+            ATTEMPT_TIMEOUT_S)
+        rows = _json(raw).get("models") if status == 200 else None
+        return _releases(rows, key) if isinstance(rows, list) else {}
+    except Exception:  # noqa: BLE001 -- neither exception text nor chains may expose the key
+        return {}
+
+
+def _releases(rows: list, key: str) -> dict:
+    """Alias -> release date for each well-formed row. A malformed row is skipped on
+    its own, so a valid alias can still show a drift (Codex on HAL#775); a name
+    listed twice is dropped as ambiguous; a row that echoes the key voids the list."""
+    released, twice = {}, set()
+    for row in rows:
+        name = row.get("name") if isinstance(row, dict) else None
+        date = row.get("release_date") if isinstance(row, dict) else None
+        if isinstance(date, str) and key in date:
+            return {}
+        if not isinstance(name, str) or not isinstance(date, str) or not _RELEASE.fullmatch(date):
+            continue
+        if name in released:
+            twice.add(name)
+        released[name] = date
+    return {name: date for name, date in released.items() if name not in twice}
 
 
 class TypeSafeDecisionProvider:

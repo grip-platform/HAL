@@ -67,9 +67,11 @@ class LimitSentinel:
         4. Post-response: update utilisation from headers
 
         ``no_failover=True`` tries the requested provider alone, so a pinned
-        turn never reaches a provider the caller did not name (HAL#673).
+        turn never reaches a provider the caller did not name (HAL#673). A
+        pinned turn also makes one billed attempt: the provider does not retry
+        a read timeout (HAL#1031).
         """
-        from lib.hal.providers.openai_compat import OpenAICompatError
+        from lib.hal.providers.openai_compat import OpenAICompatError, one_billed_attempt
         from lib.hal.registry import parse_model_address
 
         provider_name, model_name = parse_model_address(model_address)
@@ -98,7 +100,8 @@ class LimitSentinel:
                 continue
 
             try:
-                response = provider.chat(prompt, model=attempt_model, **kwargs)
+                with one_billed_attempt(active=no_failover):
+                    response = provider.chat(prompt, model=attempt_model, **kwargs)
                 self._post_response(attempt_provider, response)
                 # H338+H347: signal fallback via typed ChatResponse.fallback_info
                 # field (canonical) plus a best-effort mirror in response.raw

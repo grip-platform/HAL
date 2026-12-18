@@ -114,7 +114,9 @@ types only when they match `^[a-z][a-z0-9_]{0,39}$`, with at most 12 names per
 list. It never records values or tool names.
 The audit sink checks every detail again, whoever produced it: it keeps safe
 names and counts any it drops, bounds the counters and the cooldown time, keeps
-a cooldown source only beside a valid time, and drops every other detail value.
+a cooldown source only beside a valid time, keeps a binding failure's cause
+only as an exception class name, a bounded errno with its symbolic name, or a
+count of configured targets, and drops every other detail value.
 The existing witness writes the gateway audit, its legacy HMAC chain and the
 public-key thread row (subject to the existing signer availability contract).
 On both OpenAI rails, a signed `failover` decision row naming the target and its
@@ -136,6 +138,15 @@ When no target can serve, HAL#667 remains the last rung: Codex gets one final
 message naming the original earliest reset; chat gets 429 and Retry-After.
 Cascade failures never synthesize a 5xx. A chat client's native retry after that
 reset remains possible; the cascade does not promise exactly-once execution.
+
+A binding the wire cannot use is not a cascade failure, because no target was
+tried. The session's binding file could not be read or is damaged, or no
+configured target matches it. The wire answers with a 503 that names the
+cause and sends nothing to Anthropic or the target. Its audit row says
+`binding_unreadable` (with the exception class, errno and errno name),
+`binding_damaged`, or `binding_unmatched` (with the binding's label and how
+many targets are configured). Nothing about it is cached, so the client's own
+retry reads the binding and the config again.
 After a selected stream begins, a failure is a visible stream interruption;
 it never re-enters provider selection or splices another provider's response.
 

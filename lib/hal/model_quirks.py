@@ -45,6 +45,9 @@ from __future__ import annotations
 
 import re
 
+from lib.hal.mistral5 import API_MODEL_IDS as MISTRAL5_REASONING_MODELS
+from lib.hal.mistral5 import REASONING_EFFORTS as MISTRAL5_REASONING_EFFORTS
+
 # Prefix match: "kimi-k2" covers k2.5 / k2.6 / k2.7-code / k2.7-code-highspeed.
 FIXED_TEMPERATURE_MODELS: tuple[str, ...] = ("kimi-k2", "kimi-k3")
 
@@ -88,6 +91,10 @@ MAX_COMPLETION_TOKENS_MODELS: tuple[str, ...] = ("gpt-5", "gpt-6", "kimi-k2", "k
 # independently vendor-confirmed for these two ids (no paid call was made to
 # check). tests/test_gpt6_2_quirks.py pins the prefix coverage.
 GPT6_MODELS: tuple[str, ...] = ("gpt-6",)
+# GPT-6.3 Astra's model page (read 2026-12-13) does not repeat the original
+# GPT-6 sampling refusals. Absence of that documentation is not evidence of a
+# lock, so the broad "gpt-6" prefix must not invent one for this exact id.
+GPT6_UNLOCKED_SAMPLING_MODELS: tuple[str, ...] = ("gpt-6.3-astra",)
 GPT6_LOCKED_SAMPLING_PARAMS: tuple[str, ...] = (
     "temperature", "top_p", "logprobs", "top_logprobs",
 )
@@ -105,10 +112,21 @@ TOOLS_REQUIRE_RESPONSES_MODELS: tuple[str, ...] = GPT6_MODELS
 GPT6_NONE_ACCEPTING_MODELS: tuple[str, ...] = ("gpt-6.1-terra", "gpt-6-luna")
 GPT6_NONE_ACCEPTING_LEVELS: tuple[str, ...] = ("none",) + GPT6_REASONING_EFFORT_LEVELS
 
+# Exact ids whose Chat Completions APIs document reasoning_effort=none as an
+# HTTP 400. Prefix matching would incorrectly catch previews and point releases.
+NONE_REFUSING_EXACT_MODELS: tuple[str, ...] = (
+    "minimax-m4", "ergo-1.0", "amazon.ergo-1.0",
+)
+
 # GET https://api.moonshot.ai/v1/models (2026-09-07): kimi-k3
 # `think_efforts {low, high, max}`, default `max`.
 REASONING_EFFORT_LEVELS: tuple[str, ...] = ("low", "high", "max")
 DEFAULT_REASONING_EFFORT = "max"
+
+# Live GET /v1/models metadata, probed 2026-12-17, supplies the exact Mistral 5
+# ids and their reasoning levels through lib.hal.mistral5. Exact ids keep a
+# future sibling from inheriting the shape unchecked. The served default
+# temperature of 1.0 is NOT a sampling lock.
 
 # Models that reject `tool_choice: "required"` (see the module docstring).
 # kimi-k3 is NOT listed: it takes auto/none/required. The function-specific
@@ -133,6 +151,10 @@ def _matches(model: object, prefixes: tuple[str, ...]) -> bool:
     return bool(name) and any(name.startswith(p) for p in prefixes)
 
 
+def _matches_exact(model: object, model_ids: tuple[str, ...]) -> bool:
+    return _bare_model(model) in model_ids
+
+
 def model_requires_temperature_one(model: str) -> bool:
     """Whether ``model`` only accepts temperature=1 (Moonshot Kimi lineage)."""
     return _matches(model, FIXED_TEMPERATURE_MODELS)
@@ -150,7 +172,8 @@ def locked_sampling_params(model: str) -> tuple[str, ...]:
     family, ``()`` for every other model."""
     if model_requires_temperature_one(model):
         return LOCKED_SAMPLING_PARAMS
-    if is_gpt6_family(model):
+    if (is_gpt6_family(model)
+            and not _matches_exact(model, GPT6_UNLOCKED_SAMPLING_MODELS)):
         return GPT6_LOCKED_SAMPLING_PARAMS
     return ()
 
@@ -165,28 +188,39 @@ def refused_reasoning_efforts(model: object) -> tuple[str, ...]:
     the gpt-6 family except GPT-6.1 Terra and GPT-6 Luna, which accept it
     (HAL#830), ``()`` everywhere else. A consumer DROPS a refused level (the
     vendor default then applies) rather than forwarding a guaranteed 400."""
+    if _matches_exact(model, NONE_REFUSING_EXACT_MODELS):
+        return GPT6_REFUSED_REASONING_EFFORTS
     if is_gpt6_family(model) and not _accepts_none_effort(model):
         return GPT6_REFUSED_REASONING_EFFORTS
     return ()
 
 
 def reasoning_effort_levels(model: object) -> tuple[str, ...]:
-    """The top-level ``reasoning_effort`` values ``model`` documents: the gpt-6
-    five, plus none for Terra and Luna (HAL#830), kimi-k3's
-    :data:`REASONING_EFFORT_LEVELS`, ``()`` for a model with no such knob."""
+    """Return the top-level ``reasoning_effort`` values ``model`` publishes.
+
+    GPT-6 uses its five levels, with ``none`` added for Terra and Luna
+    (HAL#830). Kimi K3 and the exact Mistral 5 API ids publish low/high/max.
+    Every other model returns ``()``.
+    """
     if _accepts_none_effort(model):
         return GPT6_NONE_ACCEPTING_LEVELS
     if is_gpt6_family(model):
         return GPT6_REASONING_EFFORT_LEVELS
     if _bare_model(model).startswith("kimi-k3"):
         return REASONING_EFFORT_LEVELS
+    if _matches_exact(model, MISTRAL5_REASONING_MODELS):
+        return MISTRAL5_REASONING_EFFORTS
     return ()
 
 
 def tools_require_responses_api(model: object) -> bool:
-    """Whether function tools for ``model`` must travel on /v1/responses
-    (gpt-6: tools on /v1/chat/completions are refused)."""
-    return _matches(model, TOOLS_REQUIRE_RESPONSES_MODELS)
+    """Whether function tools for ``model`` must travel on /v1/responses.
+
+    GPT-6.3 Astra is excluded: its 2026-12-13 model documentation does not
+    repeat the original GPT-6 Chat Completions tool refusal.
+    """
+    return (_matches(model, TOOLS_REQUIRE_RESPONSES_MODELS)
+            and not _matches_exact(model, GPT6_UNLOCKED_SAMPLING_MODELS))
 
 
 def uses_max_completion_tokens(model: str) -> bool:
@@ -211,10 +245,14 @@ def reasoning_control(model: str) -> dict[str, object]:
       optional top-level field sent only when the caller asks for a level the
       model accepts (``none`` is refused except by Terra and Luna -- see
       :func:`refused_reasoning_efforts`); nothing is forced;
+    * Mistral 5 Nano / Flash -> the same optional ``reasoning_effort`` shape,
+      accepting low/high/max; the served default temperature is not a lock;
     * anything else -> ``kind=None``.
     """
     name = _bare_model(model)
     if name.startswith(GPT6_MODELS):
+        return {"kind": "reasoning_effort", "default": None, "forced": False}
+    if _matches_exact(name, MISTRAL5_REASONING_MODELS):
         return {"kind": "reasoning_effort", "default": None, "forced": False}
     if name.startswith("kimi-k3"):
         return {"kind": "reasoning_effort", "default": DEFAULT_REASONING_EFFORT,

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from lib.hal import account_switch, spend_guard
+from lib.hal import account_ledger, account_switch, spend_guard
 
 NOW = datetime(2026, 10, 6, 4, 0, tzinfo=timezone.utc)
 LATER = NOW.timestamp() + 3600
@@ -247,3 +247,23 @@ def test_at_its_reset_a_turn_stays_on_its_own_account_while_the_pool_is_spent(po
         spend_guard.mark_spent(_key(token), LATER + 3600)
     assert _choose(now=_at(LATER - 1)) == ("alice", ALICE, account_switch.OVERAGE_RANK)
     assert _choose(now=_at(LATER)) is None
+
+
+# --------------------------------------------------------------------------- #
+# Gaps a mutation sweep found (2026-12-13): each test kills a mutant the suite
+# let through.
+# --------------------------------------------------------------------------- #
+def test_the_default_pool_reads_each_label_then_its_token(monkeypatch):
+    """A label is never a token: labels reach notices and logs, tokens never may."""
+    monkeypatch.setattr(account_ledger, "pool_tokens", lambda: [("alice", ALICE), ("bob", BOB)])
+    assert account_switch._read_pool() == [("alice", ALICE), ("bob", BOB)]
+
+
+def test_a_dead_pool_token_is_never_offered_as_a_replacement(monkeypatch):
+    class Health:
+        def token_health(self, label, token):
+            return "dead" if label == "alice" else "unknown"
+
+    monkeypatch.setattr(account_ledger, "LedgerView", Health)
+    _spend(OWN)
+    assert _choose() == ("bob", BOB, account_switch.SUBSCRIPTION_RANK)

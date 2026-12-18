@@ -99,6 +99,7 @@ class ContextAssembler:
             os.path.join(self._project_dir, ".claude", "CLAUDE.md"),
             os.path.join(self._project_dir, "CLAUDE.md"),
             os.path.join(_HAL_HOME, "HAL.md"),
+            os.path.join(_HAL_HOME, "HAL.local.md"),
             os.path.join(_HAL_HOME, "CLAUDE.md"),
         ]
         for path in paths:

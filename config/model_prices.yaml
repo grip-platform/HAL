@@ -144,6 +144,16 @@ models:
   deepseek-v4-pro:
     - {version: 1, effective: "2026-10-01", input: "1.32", output: "3.96", cache_read: "0.044", cache_write: null, cache_write_1h: null, source: "cost_tracker.py:98-108"}
 
+  # --- Address-only rows read from the vendors on 2026-12-13. These prices do
+  # --- not assert account access or WORKING health. The long-prompt Astra tier
+  # --- belongs to cost_tracker.py: a larger prompt has no list price here.
+  gpt-6.3-astra:
+    - {version: 1, effective: "2026-12-11", input: "8", output: "40", cache_read: "0.4", cache_write: "10", cache_write_1h: null, max_prompt_tokens: 272000, source: "platform.openai.com/docs/pricing Standard tier read 2026-12-13; released 2026-12-11"}
+  minimax/minimax-m4:
+    - {version: 1, effective: "2026-12-13", input: "0.8", output: "3.1", cache_read: "0.05", cache_write: null, cache_write_1h: null, source: "OpenRouter model and endpoint catalogues read 2026-12-13; starting route price, no universal cache-write rate"}
+  amazon/ergo-1.0:
+    - {version: 1, effective: "2026-12-13", input: "1", output: "3", cache_read: "0.03", cache_write: "1.25", cache_write_1h: null, source: "OpenRouter model and endpoint catalogues read 2026-12-13; starting route price with Global 30-minute cache write"}
+
   # --- Qwen (DashScope, International): cost_tracker.py:118-128, read
   # --- 2026-10-01. No cache rate is published: both cache columns null.
   qwen3.5-flash:
@@ -208,3 +218,16 @@ models:
     - {version: 1, effective: "2026-11-24", input: "0.15", output: "0.60", cache_read: "0.15", cache_write: "0.15", cache_write_1h: null, source: "docs.mistral.ai/inference/pricing embedded data, read 2026-11-24: the 'mistral-small-2603' card -- $0.15 input, $0.60 output, no cached-input row published, so both cache slots carry the input rate as an upper bound"}
   mistral-small-latest:
     - {version: 1, effective: "2026-11-24", input: "0.15", output: "0.60", cache_read: "0.15", cache_write: "0.15", cache_write_1h: null, source: "docs.mistral.ai/inference/pricing embedded data, read 2026-11-24: shares mistral-small-2603's card (modelIds mistral-small-2603 / mistral-small-latest) -- $0.15 input, $0.60 output, no cached-input row published, so both cache slots carry the input rate as an upper bound"}
+
+  # Mistral 5 public preview, read from the primary model and pricing pages on
+  # 2026-12-17. Both aliases appeared in the account's live GET /v1/models.
+  # Mistral publishes no cache-write rate, so that slot carries the input rate
+  # as an upper bound. These rows do not imply a routing or default placement.
+  mistral-5-nano:
+    - &mistral-5-nano-v1 {version: 1, effective: "2026-12-17", input: "0.105", output: "0.30", cache_read: "0.0125", cache_write: "0.105", cache_write_1h: null, source: "docs.mistral.ai/inference/pricing and docs.mistral.ai/llms/models/mistral-5-nano/llms.txt, read 2026-12-17: $0.105 input, $0.0125 cached input, $0.30 output per million tokens; no cache-write rate published, so input is the upper bound"}
+  mistral-5-0-nano:
+    - {<<: *mistral-5-nano-v1, source: "docs.mistral.ai/inference/pricing and docs.mistral.ai/llms/models/mistral-5-nano/llms.txt, read 2026-12-17: live-served alias of mistral-5-nano, sharing its $0.105 input, $0.0125 cached input and $0.30 output card; no cache-write rate published"}
+  mistral-5-flash:
+    - &mistral-5-flash-v1 {version: 1, effective: "2026-12-17", input: "0.21", output: "0.60", cache_read: "0.025", cache_write: "0.21", cache_write_1h: null, source: "docs.mistral.ai/inference/pricing and docs.mistral.ai/llms/models/mistral-5-flash/llms.txt, read 2026-12-17: $0.21 input, $0.025 cached input, $0.60 output per million tokens; no cache-write rate published, so input is the upper bound"}
+  mistral-5-0-flash:
+    - {<<: *mistral-5-flash-v1, source: "docs.mistral.ai/inference/pricing and docs.mistral.ai/llms/models/mistral-5-flash/llms.txt, read 2026-12-17: live-served alias of mistral-5-flash, sharing its $0.21 input, $0.025 cached input and $0.60 output card; no cache-write rate published"}

@@ -11,12 +11,53 @@ Usage:
     hub.subscribe("task_complete", lambda n: print(n.message))
     hub.notify("task_complete", "PR #33 merged successfully")
 """
+import contextlib
 import json
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 
 from lib.hal.home import hal_home
+
+try:
+    import fcntl
+except ImportError:  # Windows: saves still merge; two saves at the same instant may race
+    fcntl = None
+
+
+@contextlib.contextmanager
+def _locked(path: str):
+    """Hold an exclusive lock on ``path`` while the history is read and replaced."""
+    with open(path, "a", encoding="utf-8") as handle:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _read_saved(path: str) -> list:
+    """The notices already on disk; a missing or damaged file holds none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+
+
+def _key(entry: dict) -> tuple:
+    return (entry.get("event"), entry.get("timestamp"), entry.get("message"))
+
+
+def _merge(saved: list, mine: list) -> list:
+    """Every notice on disk plus each of ``mine`` not there yet, oldest first."""
+    known = {_key(entry) for entry in saved}
+    merged = saved + [entry for entry in mine if _key(entry) not in known]
+    return sorted(merged, key=lambda entry: entry.get("timestamp") or 0.0)
 
 
 def notifications_dir() -> str:
@@ -92,13 +133,22 @@ class NotificationHub:
         return self._history[-limit:]
 
     def save_history(self) -> None:
-        """Persist notification history to disk."""
+        """Persist notification history to disk, merged with what is already there.
+
+        Several hubs save into this one file: each wire process has its own, and so
+        does any command that tells the operator something. A save that rewrote the
+        file with only its own notices erased every other writer's, so a save now
+        reads the file under a lock, adds the notices it does not hold yet, keeps
+        the newest ``_max_history`` and replaces the file atomically."""
         directory = notifications_dir()
         os.makedirs(directory, exist_ok=True)
         path = os.path.join(directory, "history.json")
-        data = [n.to_dict() for n in self._history]
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        with _locked(path + ".lock"):
+            merged = _merge(_read_saved(path), [n.to_dict() for n in self._history])
+            handle, partial = tempfile.mkstemp(dir=directory, prefix=".history-", suffix=".json")
+            with os.fdopen(handle, "w", encoding="utf-8") as f:
+                json.dump(merged[-self._max_history:], f, indent=2)
+            os.replace(partial, path)
 
     def clear(self) -> int:
         """Clear notification history. Returns count cleared."""

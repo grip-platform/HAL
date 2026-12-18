@@ -15,6 +15,8 @@ Usage:
     )
     response = provider.chat("Explain SOLID", model="llama-3.3-70b-versatile")
 """
+import contextlib
+import contextvars
 import json
 import os
 import re
@@ -40,6 +42,47 @@ _MAX_RETRIES = 3
 _INITIAL_BACKOFF_S = 1.0
 _BACKOFF_MULTIPLIER = 2.0
 _KEY_PATTERN = re.compile(r"(sk-|gsk_|key-|Bearer |AIza)\S+")
+#: False inside one_billed_attempt(): a read timeout then ends the call
+#: instead of being retried (HAL#1031).
+_RETRY_READ_TIMEOUT: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "hal_retry_read_timeout", default=True)
+
+
+@contextlib.contextmanager
+def one_billed_attempt(active: bool = True):
+    """While ACTIVE, a read timeout ends the call instead of being retried.
+
+    A read timeout comes after the request was sent, so the provider may
+    already have processed the prompt and billed the attempt. A retry pays
+    again for the same prompt, and the caller sees only the last attempt's
+    usage. A pinned call (HAL#673) runs inside this block: its caller handles
+    a failure itself, and a caller with a cost brake reserves one attempt, not
+    four (HAL#1031). A failure while the request is sent, a 429 and a
+    max_tokens 400 are still retried, because none of them reaches generation.
+    The setting is a context variable, so a concurrent call in another thread
+    does not share it. For the same reason, code that hands the HTTP request to
+    another thread must carry the context with it (contextvars.copy_context),
+    or the setting is lost. Only this OpenAI-compatible provider reads the
+    setting: other provider classes keep their own retry rules.
+    """
+    if not active:
+        yield
+        return
+    token = _RETRY_READ_TIMEOUT.set(False)
+    try:
+        yield
+    finally:
+        _RETRY_READ_TIMEOUT.reset(token)
+
+
+def _billed_attempt_timed_out(e: BaseException) -> bool:
+    """Whether E is a read timeout that one_billed_attempt() makes final.
+
+    urllib wraps a failure while it sends the request in URLError, which is not
+    a TimeoutError, so a send failure is still retried. A bare timeout comes
+    while HAL waits for the reply, after the provider has the prompt.
+    """
+    return not _RETRY_READ_TIMEOUT.get() and isinstance(e, (socket.timeout, TimeoutError))
 
 
 def _fetch_keychain_key(service: str) -> Optional[str]:
@@ -224,6 +267,11 @@ class OpenAICompatProvider:
                 if not self._handle_http_error(e, attempt, body):
                     continue
             except (urllib.error.URLError, socket.timeout, TimeoutError) as e:
+                if _billed_attempt_timed_out(e):
+                    raise OpenAICompatError(
+                        f"{self.name}: read timed out after the request was sent; "
+                        f"a pinned call is not retried (HAL#1031) — {e}"
+                    ) from e
                 if attempt >= self._max_retries:
                     raise OpenAICompatError(
                         f"{self.name}: connection failed — {e}"

@@ -43,7 +43,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from lib.hal.wire_classify import decoded_body
 
@@ -58,6 +58,15 @@ STATUSES = frozenset({401, 403})
 #: (see the module docstring): correct it from real bodies.
 ENFORCEMENT_WORDS = ("revoked", "revocation", "disabled", "suspended", "suspension",
                      "banned", "terminated", "termination", "violation", "violations")
+
+#: Of ENFORCEMENT_WORDS, the two a routine OAuth access-token rotation can also
+#: use on a token nobody recognises (see the module docstring's second
+#: consequence). Read only by ``lib/hal/account_switch.py``'s
+#: ``withhold_reason``, together with a 401 status and an unrecognised
+#: (``account_ledger.UNPOOLED``) token, and only when every enforcement word the
+#: message names is one of these (:attr:`AuthSignal.words`) -- never a blanket
+#: downgrade of these words by themselves.
+ROTATION_WORDS = ("revoked", "revocation")
 
 #: Words that name a credential that has expired, which a re-login fixes.
 EXPIRY_WORDS = ("expired",)
@@ -79,6 +88,11 @@ class AuthSignal:
     kind: str
     error_type: str
     word: Optional[str] = None
+    #: Every ENFORCEMENT_WORDS word the message names, in that tuple's order, so
+    #: ``word`` is the first of them; empty for any other kind. A message that names
+    #: "revoked" first and a suspension after it is not a rotation, and only this
+    #: field can show that. Never part of :meth:`fields`.
+    words: Tuple[str, ...] = ()
 
     @property
     def enforcement(self) -> bool:
@@ -100,9 +114,9 @@ def classify(status: int, body: Optional[bytes], headers: Any = None) -> AuthSig
     message = error.get("message")
     words = set(_WORDS.findall(message.lower())) if isinstance(message, str) else set()
     error_type = _error_type(error.get("type"))
-    word = _first(ENFORCEMENT_WORDS, words)
-    if word is not None:
-        return AuthSignal(status, ENFORCEMENT, error_type, word)
+    named = tuple(word for word in ENFORCEMENT_WORDS if word in words)
+    if named:
+        return AuthSignal(status, ENFORCEMENT, error_type, named[0], named)
     word = _first(EXPIRY_WORDS, words)
     return AuthSignal(status, EXPIRY if word is not None else UNKNOWN, error_type, word)
 
@@ -127,4 +141,4 @@ def _first(vocabulary: tuple, words: set) -> Optional[str]:
 
 
 __all__ = ["AuthSignal", "ENFORCEMENT", "ENFORCEMENT_WORDS", "ERROR_TYPES", "EXPIRY",
-           "EXPIRY_WORDS", "STATUSES", "UNKNOWN", "classify"]
+           "EXPIRY_WORDS", "ROTATION_WORDS", "STATUSES", "UNKNOWN", "classify"]

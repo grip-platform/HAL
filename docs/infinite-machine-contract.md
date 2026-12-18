@@ -124,6 +124,7 @@ other case: HAL itself stops, and nothing is left to send an answer.
 | a stream | each event as it arrives, within 100 ms (f79). The first comes with the response head, so its time also counts HAL's per-response work before the first byte. |
 | a stream that fails after it has started | one in-band error event in its own dialect, then the end: never a finish chunk, `[DONE]`, `response.completed` or `message_stop` after it (f72). The Responses route sends an `error` event, never `response.failed`, whose codes Codex can treat as final. |
 | more requests at once than the in-flight cap | a 503 with `Retry-After`, at once: never a 429 and never a wait (f82, f121). `/health`, Remote Control, voice and OAuth are never capped. |
+| a W4 binding it cannot use: the file cannot be read or is damaged, or no configured target matches it | a 503 naming HAL's wire and the cause, never the usage-limit 429, because no limit was reached. Nothing is sent to Anthropic or the target, so a moved session never goes back to Anthropic. Nothing about it is cached, so the client's retry reads the binding and the config again. |
 
 One 429 is HAL's own and is not renamed. When the spend guard refuses a spent
 subscription whose paid overage is not opted in, nothing goes upstream and
@@ -141,6 +142,9 @@ request may have reached it; retry your request". `_NO_ANSWER` is written with
 `_send_quietly`: a client that has already gone away while waiting is not an
 error, so that send never raises. `_UNREACHABLE` is a plain send; if its client
 has already gone, the failure ends that one connection and nothing else.
+A third 503 comes from `lib/hal/wire_cascade.py` (`_unusable_message`) for a
+W4 binding the wire cannot use. It names the read error's class and errno, a
+damaged file, or the target that no configured target matches.
 
 The gateway's upstream timeouts (f83). Each is read from the environment; a
 value that is not a positive number keeps the default.

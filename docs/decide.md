@@ -224,3 +224,25 @@ Every caller keeps its own fallback for an unavailable result. `decide()` never 
 - Tests: `tests/test_decide_contract.py`, `tests/test_decide_typesafe.py`,
   `tests/test_decide_surfaces.py`, `tests/test_decide_shield.py`. `tests/conftest.py`
   fences the keychain item and the environment fallback, so no test can read a real key.
+
+## Check whether an alias has moved, without inference
+
+Every threshold in GRIP and HAL was tuned on `jev-1.13.0`, and the aliases
+`jev-latest` and `jev-preview` can move to a new version. Run
+`python -m lib.hal.decide models --check-pin` to find out. It uses the existing
+key resolver and HTTP transport to GET TypeSafe's free `/v1/models`, with proxies
+disabled and redirects refused, and makes no decision call.
+
+The list does not name the version an alias serves. Read on 2026-10-17, its
+whole reply is `{"models": [{"name": "jev-latest", "description": ...,
+"release_date": "2026-09-10T18:38:01.391457+00:00"}, {"name": "jev-preview", ...}]}`.
+A moved alias therefore shows as a release date other than the one pinned in
+`config/decision_models.yaml` (`pinned_release`, or `$HAL_DECISION_MODELS`). The
+version itself is still checked on every real decision, through the `drifted`
+flag against `pinned`.
+
+The command prints one line per alias and exits 0 when neither has moved, 1 when
+either has, and 2 when it cannot tell (no key, an HTTP error, a reply it cannot
+read, or a missing pin). A definite move outranks an alias that cannot be read,
+so a drift is never hidden behind an UNKNOWN. Output never carries the key,
+exception text or the raw reply.

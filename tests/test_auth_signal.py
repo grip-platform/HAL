@@ -50,6 +50,19 @@ def test_a_message_naming_both_reads_as_enforcement():
     assert (signal.kind, signal.word) == (sig.ENFORCEMENT, "revoked")
 
 
+def test_every_enforcement_word_a_message_names_is_kept_in_vocabulary_order():
+    """``word`` is the first; ``words`` keeps them all, so "revoked" named first
+    never hides a suspension from ``account_switch.withhold_reason``."""
+    mixed = sig.classify(401, body("Token revoked because account suspended for policy violation",
+                                   "authentication_error"))
+    assert (mixed.word, mixed.words) == ("revoked", ("revoked", "suspended", "violation"))
+    assert sig.classify(401, body("OAuth token has been revoked.")).words == ("revoked",)
+    assert sig.classify(401, body("Token revocation is in progress.")).words == ("revocation",)
+    assert sig.classify(401, body("Revoked: token revocation after suspension.")).words == (
+        "revoked", "revocation", "suspension")
+    assert sig.classify(401, body("OAuth token has expired.")).words == ()
+
+
 @pytest.mark.parametrize("status, payload", [
     (401, body("invalid x-api-key", "authentication_error")),
     (401, body("Invalid bearer token", "authentication_error")),

@@ -24,7 +24,7 @@ Design:
 """
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -86,13 +86,21 @@ class ModelEntry:
     tags: tuple[str, ...]
     strengths: tuple[str, ...]
     description: str
+    # Empty means a legacy row with no evidence declaration. Such rows keep
+    # their existing availability behaviour; only an explicit "unverified"
+    # account-Served or WORKING claim arms the guard below.
+    evidence_documented: str = ""
+    evidence_served_public: str = ""
+    evidence_account_served: str = ""
+    evidence_working: str = ""
+    parameters: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class AnnotatedEntry:
     """A catalogue entry plus runtime status."""
     entry: ModelEntry
-    status: str        # "ready" | "offline" | "active" | "setup_needed" | "not_running" | "needs_key"
+    status: str        # "ready" | "unverified" | "offline" | "active" | "setup_needed" | "not_running" | "needs_key"
     note: str          # operator-facing hint when status != ready/active
 
 
@@ -101,6 +109,7 @@ class AnnotatedEntry:
 # ────────────────────────────────────────────────────────────────────
 
 _INLINE_LIST_RE = re.compile(r"^\[(.*)\]$")
+_INLINE_MAP_RE = re.compile(r"^\{(.*)\}$")
 _BLOCK_TRUE = {"true", "True", "yes"}
 _BLOCK_FALSE = {"false", "False", "no"}
 
@@ -114,6 +123,15 @@ def _coerce_scalar(value: str):
         return True
     if value in _BLOCK_FALSE:
         return False
+    inline_map = _INLINE_MAP_RE.match(value)
+    if inline_map:
+        result = {}
+        for item in inline_map.group(1).split(","):
+            key, separator, item_value = item.partition(":")
+            if not separator:
+                return value
+            result[key.strip().strip("'\"")] = _coerce_scalar(item_value.strip())
+        return result
     inline = _INLINE_LIST_RE.match(value)
     if inline:
         items = [s.strip().strip("'\"") for s in inline.group(1).split(",")]
@@ -138,6 +156,7 @@ def _parse_catalogue_yaml(path: str) -> list[dict]:
     - top-level ``models:`` followed by a list of entries
     - each entry is a mapping of ``key: value`` lines
     - inline arrays ``tags: [a, b, c]``
+    - inline scalar maps ``parameters: {total: 95.2, active: 6.7}``
     - nested lists ``strengths:`` followed by ``- "..."`` lines
     - folded block scalars ``description: >`` followed by indented text
 
@@ -259,6 +278,14 @@ def _dict_to_entry(d: dict) -> ModelEntry:
         tags=tuple(str(t) for t in (d.get("tags") or [])),
         strengths=tuple(str(s) for s in (d.get("strengths") or [])),
         description=str(d.get("description", "")).strip(),
+        evidence_documented=str(d.get("evidence_documented", "")),
+        evidence_served_public=str(d.get("evidence_served_public", "")),
+        evidence_account_served=str(d.get("evidence_account_served", "")),
+        evidence_working=str(d.get("evidence_working", "")),
+        parameters={
+            str(key): float(value)
+            for key, value in (d.get("parameters") or {}).items()
+        },
     )
 
 
@@ -280,6 +307,7 @@ def annotate_availability(
 
     Status values:
         ready          provider registered, healthy, model usable
+        unverified     account-Served or WORKING explicitly lacks evidence
         offline        provider registered but health check failed
         active         subscription transport detected for this provider
         setup_needed   subscription model but no subscription configured
@@ -323,6 +351,14 @@ def annotate_availability(
         if not provider.healthy:
             annotated.append(AnnotatedEntry(
                 entry, "offline", f"Provider `{provider_name}` failed its last health check.",
+            ))
+            continue
+
+        if (entry.evidence_account_served.lower() == "unverified"
+                or entry.evidence_working.lower() == "unverified"):
+            annotated.append(AnnotatedEntry(
+                entry, "unverified",
+                "account-Served and WORKING are UNVERIFIED; explicit address only.",
             ))
             continue
 
@@ -396,6 +432,7 @@ def filter_entries(annotated: list[AnnotatedEntry], term: str) -> list[Annotated
 
 _STATUS_BADGE = {
     "ready":        ("ready",   _GREEN),
+    "unverified":   ("unverified", _YELLOW),
     "active":       ("active",  _GREEN),
     "offline":      ("offline", _RED),
     "setup_needed": ("setup",   _YELLOW),
@@ -448,6 +485,13 @@ def _render_detail(a: AnnotatedEntry) -> str:
     ]
     if e.description:
         lines.append(f"  {e.description}")
+        lines.append("")
+    if e.parameters:
+        lines.append(f"  {_BOLD}Parameters{_RESET}")
+        for key in ("total", "active", "vision_encoder"):
+            if key in e.parameters:
+                label = key.replace("_", " ")
+                lines.append(f"    · {label}: {e.parameters[key]:g}B")
         lines.append("")
     if e.strengths:
         lines.append(f"  {_BOLD}Strengths{_RESET}")

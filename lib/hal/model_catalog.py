@@ -13,6 +13,13 @@ Usage:
 """
 from dataclasses import dataclass
 
+from lib.hal.mistral5 import ALIASES as MISTRAL5_ALIASES
+from lib.hal.mistral5 import PRICING as MISTRAL5_PRICING
+
+
+_MISTRAL5_NANO_PRICING = MISTRAL5_PRICING["mistral-5-nano"]
+_MISTRAL5_FLASH_PRICING = MISTRAL5_PRICING["mistral-5-flash"]
+
 
 @dataclass(frozen=True)
 class ModelInfo:
@@ -126,6 +133,16 @@ _CATALOG: dict[str, ModelInfo] = {
     # Mistral
     "mistral-small-latest": ModelInfo("mistral-small-latest", "mistral", 262_000, 0.15, 0.60,
         ("long-context", "open-source", "code"), 32_768),
+    # Mistral 5 public preview, primary model/pricing pages read 2026-12-17.
+    # Both ids and their mistral-5-0-* aliases returned live text completions.
+    "mistral-5-nano": ModelInfo(
+        "mistral-5-nano", "mistral", 1_048_576,
+        _MISTRAL5_NANO_PRICING[0], _MISTRAL5_NANO_PRICING[1],
+        ("speed", "cost", "reasoning", "multimodal", "long-context"), 262_144),
+    "mistral-5-flash": ModelInfo(
+        "mistral-5-flash", "mistral", 1_048_576,
+        _MISTRAL5_FLASH_PRICING[0], _MISTRAL5_FLASH_PRICING[1],
+        ("speed", "reasoning", "code", "multimodal", "long-context"), 262_144),
     # Meta Llama 4 (via OpenRouter)
     "meta-llama/llama-4-maverick": ModelInfo("meta-llama/llama-4-maverick", "openrouter", 1_000_000, 0.15, 0.60,
         ("long-context", "multimodal", "open-source"), 131_072),
@@ -153,7 +170,9 @@ class ModelCatalog:
     """Registry of LLM model metadata."""
 
     def get(self, name: str) -> ModelInfo | None:
-        return _CATALOG.get(name)
+        # Versioned Mistral 5 ids resolve to their canonical metadata without
+        # becoming extra entries in find(), all(), or any routing table.
+        return _CATALOG.get(MISTRAL5_ALIASES.get(name, name))
 
     def find(self, min_context: int = 0, max_cost: float = 0, provider: str = "") -> list[ModelInfo]:
         """Find models matching criteria."""

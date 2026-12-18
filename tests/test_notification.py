@@ -116,5 +116,71 @@ class TestNotificationHub(unittest.TestCase):
                                  os.path.join(home, ".hal", "state", "hal", "notifications"))
 
 
+
+class HistoryWritersDoNotEraseEachOther(unittest.TestCase):
+    """Several hubs save into one history file: each wire process has its own, and so
+    does any command that tells the operator something. Until 2026-12-14 a save
+    rewrote the file with only its own notices, so they erased each other's."""
+
+    def _saved(self, home):
+        path = Path(home) / "state" / "hal" / "notifications" / "history.json"
+        return [n["message"] for n in json.loads(path.read_text())]
+
+    def test_a_second_hub_keeps_the_first_hubs_notice(self):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HAL_HOME": home}):
+            first, second = NotificationHub(), NotificationHub()
+            first.notify("account_switch.stopped", "from the wire", severity="error")
+            first.save_history()
+            second.notify("wire_release.attention", "from the release tool", severity="warning")
+            second.save_history()
+            self.assertEqual(self._saved(home), ["from the wire", "from the release tool"])
+
+    def test_saving_twice_records_each_notice_once(self):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HAL_HOME": home}):
+            hub = NotificationHub()
+            hub.notify("x", "one")
+            hub.save_history()
+            hub.notify("x", "two")
+            hub.save_history()
+            self.assertEqual(self._saved(home), ["one", "two"])
+
+    def test_the_merged_file_keeps_only_the_newest_entries(self):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HAL_HOME": home}):
+            hub, other = NotificationHub(), NotificationHub()
+            hub._max_history = other._max_history = 3
+            for i in range(5):
+                hub.notify("x", f"m{i}")
+            hub.save_history()
+            other.notify("x", "late")
+            other.save_history()
+            self.assertEqual(self._saved(home), ["m3", "m4", "late"])
+
+    def test_a_damaged_file_is_replaced_and_never_fatal(self):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HAL_HOME": home}):
+            path = Path(home) / "state" / "hal" / "notifications" / "history.json"
+            path.parent.mkdir(parents=True)
+            path.write_text("{not json")
+            hub = NotificationHub()
+            hub.notify("x", "fresh")
+            hub.save_history()
+            self.assertEqual(self._saved(home), ["fresh"])
+
+
+    def test_an_older_notice_saved_last_never_pushes_out_a_newer_one(self):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HAL_HOME": home}):
+            early, late = NotificationHub(), NotificationHub()
+            early._max_history = late._max_history = 1
+            early.notify("x", "older")
+            late.notify("x", "newer")
+            late.save_history()
+            early.save_history()
+            self.assertEqual(self._saved(home), ["newer"])
+
+
 if __name__ == "__main__":
     unittest.main()

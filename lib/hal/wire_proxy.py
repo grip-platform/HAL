@@ -65,8 +65,15 @@ bytes reach the client. The original 429 stays available if the replacement
 rejects a thinking signature or fails before answering. Holds with pings remain
 outside this change (Step 5d). A 401 or 403 on a witnessed route has its body
 read, then put back byte for byte, and judged (``lib/hal/auth_signal.py``): a
-message that names a revocation or a suspension, from any account, stops all
-account switching and tells the operator (``account_switch.stop_for_enforcement``).
+message that names a revocation or a suspension stops all account switching and
+tells the operator (``account_switch.stop_for_enforcement``), from any account
+but one -- a 401 naming only "revoked"/"revocation" on a token the pool does
+not recognise, from a session that names itself, is logged and told, and its
+stop waits (``account_switch.withhold_reason``, ``account_switch.hold_open``),
+because that wording is also what a routine OAuth token rotation uses on a
+token nobody tracks. A 2xx to that session on another unrecognised token, which
+a rotation hands it, drops the stop as a rotation that healed; a 2xx on the
+refused token itself drops nothing; a grace that runs out first applies it.
 A 403 on the presented token is never switched or replayed, and neither is a 401
 that names an enforcement action; only another 401 is (the dead-token switch).
 Headers, bearers and bodies are never written to any log; a failed connection is
@@ -1464,9 +1471,13 @@ class WireProxy:
         """A 401 or 403 judged from its body (``lib/hal/auth_signal.py``), or None for
         any other status. The body goes back on ``stream`` byte for byte. An
         enforcement signal, from whichever account, stops all account switching
-        here, before anything else decides whether to switch. Never raises."""
+        here, before anything else decides whether to switch. A 2xx while a
+        withheld stop waits may show its session healed (:meth:`_withhold_healed`).
+        Never raises."""
         status = _status(head)
         if status not in auth_signal.STATUSES:
+            if 200 <= status < 300 and account_switch.withholds_pending():
+                self._withhold_healed(request_headers)
             return None
         signal = auth_signal.classify(status, _peek_body(stream, head, method), head.headers)
         if signal.enforcement:
@@ -1476,13 +1487,62 @@ class WireProxy:
     def _enforcement_stop(self, request_headers, signal) -> None:
         """Stop switching and tell the operator (``account_switch``), hold a 403's
         token dead (the ledger already holds a 401's), and leave one row: the
-        account's label and the judgement, never the message, token or header."""
-        label = self._ledger._label_for(request_headers)[0]
-        stopped = account_switch.stop_for_enforcement(signal, label)
+        account's label and the judgement, never the message, token or header.
+
+        Withheld for a while in one case (``account_switch.withhold_reason``): a
+        401 naming a revocation on a token the pool ledger does not recognise,
+        which an ordinary OAuth token rotation can also do. The stop waits for
+        the request's session to be served again (``account_switch.hold_open``),
+        and a grace that runs out first applies it (:meth:`_withheld_stop_expired`).
+        A request that names no session, or whose credential the ledger cannot
+        fingerprint, stops at once. The row still names a withheld signal, and the
+        operator is told once, when the wait begins, through a different notice
+        (``account_switch.note_withheld``)."""
+        label, credential = self._ledger._label_for(request_headers)
+        withheld = account_switch.withhold_reason(signal, label)
+        held = withheld and account_switch.hold_open(
+            session_id_from_headers(request_headers),
+            lambda: self._withheld_stop_expired(signal, label), credential=credential)
+        if not held:
+            withheld = None  # nothing can show this session healing: stop at once
+        stopped = False if withheld else account_switch.stop_for_enforcement(signal, label)
+        if held == account_switch.HOLD_OPENED:  # a joined wait was told when it began
+            account_switch.note_withheld(signal, label, withheld)
         if signal.status == 403:
             self._ledger.mark_dead(request_headers)
-        self._telemetry.record({"event": "wire.enforcement_signal", "account": label[:64],
-                                "stopped_switching": stopped, **signal.fields()})
+        fields = {"event": "wire.enforcement_signal", "account": label[:64],
+                 "stopped_switching": stopped, **signal.fields()}
+        if withheld:
+            fields["stop_withheld_reason"] = withheld
+        self._telemetry.record(fields)
+
+    def _withhold_healed(self, request_headers) -> None:
+        """A 2xx while a withheld stop waits. When it answers that stop's session
+        on an unrecognised token other than the refused one, the session's own
+        login works again, so the revocation was a rotation that healed: the stop
+        is dropped, with one row. A 2xx on the refused token answers a request
+        sent before the revocation and drops nothing. Never raises."""
+        try:
+            label, credential = self._ledger._label_for(request_headers)
+            waited = account_switch.served(session_id_from_headers(request_headers), label,
+                                           credential)
+            if waited is not None:
+                self._telemetry.record({"event": "wire.enforcement_withhold_healed",
+                                        "account": label[:64], "waited_s": round(waited, 1)})
+        except Exception:  # noqa: BLE001 -- see the docstring
+            pass
+
+    def _withheld_stop_expired(self, signal, label) -> None:
+        """A withheld stop's grace ran out before its session was served again: the
+        revocation did not heal, so switching stops after all, with one row. Runs
+        on the grace timer's thread."""
+        stopped = account_switch.stop_for_enforcement(signal, label)
+        try:
+            self._telemetry.record({"event": "wire.enforcement_withhold_expired",
+                                    "account": label[:64], "stopped_switching": stopped,
+                                    **signal.fields()})
+        except Exception:  # noqa: BLE001 -- the stop is made; a lost row must not undo it
+            pass
 
     @staticmethod
     def _response_head(client: _Stream, conn: _Upstream, ex: _Exchange, *,

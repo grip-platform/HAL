@@ -17,6 +17,10 @@ from lib.hal import spend_guard
 
 CONFIG = Path(__file__).resolve().parents[2] / 'config' / 'w4_cascade.json'
 AUDIT_NAME = re.compile(r'[a-z][a-z0-9_]{0,39}')
+#: A binding failure's cause in an audit row: an exception class name (or
+#: ``not_a_binding``) and an errno's symbolic name. Identifiers, never text.
+ERROR_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
+ERRNO_NAME = re.compile(r'E[A-Z0-9]{1,31}')
 _lock = threading.Lock()
 _shield = None
 #: A failed load is retried after this many seconds, never cached forever --
@@ -33,6 +37,9 @@ class Refused(ValueError):
     bounded non-negative integer ``unnamed``/``more``, a ``cooldown_until``
     epoch before the year 2100, and, only beside such a time, a
     ``cooldown_source`` (``retry_after``, ``stated_reset``, or ``default``).
+    A binding the wire cannot use adds its cause: ``error`` (an exception
+    class name, or ``not_a_binding``), a bounded ``errno`` and its
+    ``errno_name``, or ``configured`` (how many targets the config declares).
     ``record_shape`` drops all other data, and adds any name it drops itself
     to ``unnamed`` (unsafe) or ``more`` (past the twelfth).
     """
@@ -134,6 +141,24 @@ def _safe_cooldown(detail):
     return safe
 
 
+def _safe_cause(detail):
+    """A binding failure's cause, each part kept only in its checked shape. An
+    errno's name is kept only beside a kept errno, as a cooldown's source is
+    kept only beside a valid time."""
+    safe = {}
+    error = detail.get('error')
+    if type(error) is str and ERROR_NAME.fullmatch(error):
+        safe['error'] = error
+    for key in ('errno', 'configured'):
+        count = _safe_count(detail.get(key))
+        if count is not None:
+            safe[key] = count
+    name = detail.get('errno_name')
+    if 'errno' in safe and type(name) is str and ERRNO_NAME.fullmatch(name):
+        safe['errno_name'] = name
+    return safe
+
+
 def _audit_detail(detail):
     """The detail an audit row may carry: declared keys, checked values, drops counted."""
     if not isinstance(detail, dict):
@@ -150,6 +175,7 @@ def _audit_detail(detail):
         if count is not None or dropped[key]:
             safe[key] = min((count or 0) + dropped[key], _MAX_AUDIT_COUNT)
     safe.update(_safe_cooldown(detail))
+    safe.update(_safe_cause(detail))
     return safe
 
 

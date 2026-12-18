@@ -170,6 +170,27 @@ def test_budget_emits_exactly_one_error(held):
     assert row(held)['outcome'] == 'budget'
 
 
+def test_budget_names_no_reset_while_an_account_has_room(held, monkeypatch):
+    """A turn that runs out its hold budget on upstream failures is not a usage cap.
+
+    Seen on 2026-12-12: after a Wi-Fi outage the wire answered "capacity exhausted;
+    earliest known reset is 2026-12-15 01:00:00 UTC", with a Retry-After of about
+    three days, while every account still had room. exhaustion() returns the
+    earliest reset it knows for any account, spent or not, and the budget path
+    passed it on without asking whether every account was spent.
+    """
+    reset = int(time.time()) + 3 * 86400
+    monkeypatch.setattr(wire_hold, 'exhaustion', lambda proxy, headers: (False, reset))
+    held.fake.actions = [reply(529, b'{}')]
+    raw = exchange(held)
+    assert raw.count(b'event: error') == 1 and row(held)['outcome'] == 'budget'
+    assert b'earliest known reset' not in raw
+    held.fake.actions = [SUCCESS]
+    native = exchange(held, request())
+    assert native.startswith(b'HTTP/1.1 429')
+    assert b'earliest known reset' not in native and b'Retry-After' not in native
+
+
 @pytest.mark.parametrize('failure', [ConnectionRefusedError, socket.gaierror])
 def test_connect_and_dns_failure_retry_before_sending(held, monkeypatch, failure):
     original = held.proxy.pool.take
@@ -882,6 +903,32 @@ def test_expired_hold_budget_stays_closed(monkeypatch, spent):
     assert socket.sent == [wire_hold.exhaustion_response(None)]
     assert (ex.status, ex.completed) == (429, True)
     assert proxy._hold_fallbacks.take('fake-key')[2] is False
+
+
+def test_expired_budget_names_the_reset_when_every_account_is_spent(monkeypatch):
+    """The other half of the budget rule. When the ledger says every account is
+    spent as the budget runs out, the cap is real, so its reset is still named."""
+    from types import SimpleNamespace
+    from lib.hal import wire_cascade, wire_proxy
+    from tests.test_wire_proxy import _CascadeSocket
+    reset = int(time.time()) + 3 * 86400
+    body = wire_proxy._Copy()
+    body(json.dumps(dict(h.TURN, stream=True)).encode())
+    ex = wire_proxy._Exchange('POST', '/v1/messages',
+                              (('x-claude-code-session-id', 'fake-session'),),
+                              time.monotonic()-10, route=wire_hold.RouteClass.INFERENCE,
+                              body=body, wire_body=body)
+    socket = _CascadeSocket()
+    proxy = SimpleNamespace(_hold_fallbacks=wire_hold.Fallbacks(),
+                            _w4_attempts=wire_cascade.Attempts())
+    monkeypatch.setattr(wire_hold, 'exhaustion', lambda *args: (True, reset))
+    monkeypatch.setattr(wire_cascade, 'move', lambda *args: pytest.fail('expired move'))
+    hold = wire_hold.Hold(proxy, SimpleNamespace(sock=socket), None, ex, 'fake-key')
+    hold.deadline = time.monotonic()-1
+    hold.run()
+    assert len(socket.sent) == 1 and (ex.status, ex.completed) == (429, True)
+    assert b'earliest known reset' in socket.sent[0]
+    assert f'anthropic-ratelimit-unified-reset: {reset}'.encode() in socket.sent[0]
 
 
 def _timed_out_cascade(monkeypatch, attempts):

@@ -507,8 +507,10 @@ def _fix_gpt6_request_params(obj: dict) -> dict:
     carried there by :func:`cross_wire_responses_forward`, a Responses-wire
     client by the verbatim passthrough, and a chat/completions client sending
     them gets OpenAI's own clear 400 rather than a silently rewritten
-    request. Pure: a no-op for every other model."""
-    if not (isinstance(obj, dict) and _model_is_gpt6(obj.get("model", ""))):
+    request. The shared quirks table also names exact non-GPT ids that refuse
+    ``none``; locked sampling fields still come from each model's own predicate.
+    Pure: a no-op for every model with no matching rule."""
+    if not isinstance(obj, dict):
         return obj
     model = obj.get("model", "")
     for locked in _quirks_locked_sampling_params(model):

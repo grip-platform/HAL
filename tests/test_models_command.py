@@ -53,6 +53,7 @@ models:
     paid: true
     modality: text
     context_window: 128000
+    parameters: {total: 12.5, active: 3.25, vision_encoder: 1.5}
     tags: [reasoning, fast]
     strengths:
       - First strength
@@ -172,6 +173,9 @@ class TestCatalogueParse(unittest.TestCase):
             self.assertEqual(alpha.tier, "frontier")
             self.assertEqual(alpha.modality, "text")
             self.assertEqual(alpha.context_window, 128000)
+            self.assertEqual(alpha.parameters, {
+                "total": 12.5, "active": 3.25, "vision_encoder": 1.5,
+            })
             self.assertEqual(alpha.tags, ("reasoning", "fast"))
             self.assertEqual(len(alpha.strengths), 2)
             self.assertIn("Alpha model description", alpha.description)
@@ -246,10 +250,10 @@ class TestAnnotation(unittest.TestCase):
 # Filtering
 # ────────────────────────────────────────────────────────────────────
 
-def _annot(address: str, tier: str = "cheap", tags=()):
+def _annot(address: str, tier: str = "cheap", tags=(), parameters=None):
     e = ModelEntry(address=address, tier=tier, paid=True, modality="text",
                    context_window=128000, tags=tuple(tags), strengths=(),
-                   description="")
+                   description="", parameters=parameters or {})
     return AnnotatedEntry(e, "ready", "")
 
 
@@ -310,6 +314,16 @@ class TestRender(unittest.TestCase):
         out = render_models([a], detail=True)
         self.assertIn("openai/gpt-4o", out)
         self.assertIn("/model openai/gpt-4o", out)  # switch hint
+
+    def test_detail_mode_renders_structured_parameters(self):
+        a = _annot("mistral/mistral-5-nano", parameters={
+            "total": 12.5, "active": 3.25, "vision_encoder": 1.5,
+        })
+        out = render_models([a], detail=True)
+        self.assertIn("Parameters", out)
+        self.assertIn("total: 12.5B", out)
+        self.assertIn("active: 3.25B", out)
+        self.assertIn("vision encoder: 1.5B", out)
 
     def test_grouped_render_includes_tier_labels(self):
         entries = [

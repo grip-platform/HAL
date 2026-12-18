@@ -47,7 +47,7 @@ def test_tiers_partition_subscription_cheap_local(monkeypatch):
     fast = [a.split("/")[0] for a in ladder[ModelTier.FAST].members]
     loc = [a.split("/")[0] for a in ladder[ModelTier.LOCAL].members]
     assert fr == ["anthropic", "anthropic", "moonshot", "alibaba"]  # CCH, Fable, metered Kimi, Qwen
-    assert fast == ["groq", "gemini", "deepseek"]          # cheap/free API
+    assert fast == ["groq", "gemini", "deepseek"]          # free tiers, and DeepSeek prepaid per call
     assert loc == ["ollama", "mlx_vlm"]                    # local
     # FREE_TIER duplicates the cheap pool (extra retry before LOCAL)
     assert ladder[ModelTier.FREE_TIER].members == ladder[ModelTier.FAST].members

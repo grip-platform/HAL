@@ -67,11 +67,16 @@ class ProviderSpec:
 
 @dataclass(frozen=True)
 class DecisionModel:
-    """A decision model's id, the provider serving it, and the version it is pinned to."""
+    """A decision model's id, the provider serving it, and the version it is pinned to.
+
+    ``pinned_release`` is the release date the provider's model list showed for the
+    alias when it was pinned; ``models --check-pin`` reads a moved alias from it.
+    """
 
     id: str
     provider: str
     pinned: str = ""
+    pinned_release: str = ""
 
 
 @dataclass(frozen=True)

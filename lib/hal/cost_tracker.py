@@ -17,6 +17,9 @@ import re
 from datetime import datetime, timezone
 import threading
 
+from lib.hal.mistral5 import ALIASES as MISTRAL5_ALIASES
+from lib.hal.mistral5 import API_MODEL_IDS as MISTRAL5_API_MODEL_IDS
+from lib.hal.mistral5 import PRICING as MISTRAL5_PRICING
 from lib.hal.types import CostSnapshot, TokenUsage
 
 # Pricing per million tokens (USD) — sourced from CC modelCost.ts + provider docs
@@ -78,6 +81,9 @@ _PRICING: dict[str, tuple[float, float, float, float]] = {
     # 4-tuple and is documented in config/model_prices.yaml's `source` field
     # instead. The >272K tier (input+cache 2x, output 1.5x) IS representable
     # and lives in _REQUEST_TIERS below, keyed by this same dict's id.
+    # GPT-6.3 Astra, OpenAI pricing read 2026-12-13: Standard short requests
+    # through 272,000 prompt tokens. The whole-request long tier is below.
+    "gpt-6.3-astra":        (8.0,   40.0,  0.40,  10.0),
     "gpt-6.2-astra":        (8.0,   40.0,  0.40,  10.0),
     "gpt-6.2-sol":          (2.0,   10.0,  0.10,  2.50),
     # OpenAI GPT-6 / GPT-5.6 — platform.openai.com/docs/pricing, Standard tier,
@@ -324,9 +330,25 @@ _PRICING: dict[str, tuple[float, float, float, float]] = {
     "granite-vision-3.2-2b":                      (0.0, 0.0, 0.0, 0.0),
     "sam-3.1":                                    (0.0, 0.0, 0.0, 0.0),
     "rf-detr":                                    (0.0, 0.0, 0.0, 0.0),
+    # OpenRouter starting routes and their matching direct surfaces, read
+    # 2026-12-13. Nested route ids stay distinct so another vendor route cannot
+    # inherit them. MiniMax publishes no universal cache-write rate: None is
+    # unknown, never a guessed charge. Qwen4 35B A3B is deliberately absent;
+    # its Darkbloom int4 price is not a generic model price.
+    "minimax/minimax-m4":   (0.80,  3.10,  0.05,  None),
+    "MiniMax-M4":           (0.80,  3.10,  0.05,  None),
+    "amazon/ergo-1.0":      (1.00,  3.00,  0.03,  1.25),
+    "amazon.ergo-1.0":      (1.00,  3.00,  0.03,  1.25),
     # Local (free)
     "local":               (0.0,   0.0,   0.0,   0.0),
 }
+
+# Mistral 5 canonical ids and their served aliases share two sourced cards.
+# Updating the mapping after the literal keeps those ids out of every route.
+_PRICING.update({
+    model: MISTRAL5_PRICING[MISTRAL5_ALIASES.get(model, model)]
+    for model in MISTRAL5_API_MODEL_IDS
+})
 
 # Fallback for unknown models
 _DEFAULT_PRICING = (3.0, 15.0, 0.3, 3.75)  # Sonnet-tier
@@ -384,6 +406,7 @@ _REQUEST_TIERS: dict[str, tuple[tuple[int, tuple[float, float, float, float]], .
     # to the already-quoted short-context write rate (gpt-6-astra has the
     # SAME tier, undocumented here, since it predates this mechanism and this
     # PR does not touch its row).
+    "gpt-6.3-astra": ((272_000, (16.0, 60.0, 0.80, 20.0)),),
     "gpt-6.2-astra": ((272_000, (16.0, 60.0, 0.80, 20.0)),),
     "gpt-6.2-sol": ((272_000, (4.0, 15.0, 0.20, 5.0)),),
 }
@@ -434,14 +457,21 @@ def calculate_cost(
     cache_read_tokens: int = 0,
     cache_creation_tokens: int = 0,
 ) -> float:
-    """Calculate USD cost for a single query."""
+    """Calculate USD cost at the request's prompt tier.
+
+    A request that uses an unpublished cache-write rate raises instead of
+    returning an invented price. Other token classes remain calculable.
+    """
     prompt = input_tokens + cache_read_tokens + cache_creation_tokens
     pricing = _request_rates(model, prompt)
+    if cache_creation_tokens and pricing[3] is None:
+        raise ValueError(f"no published cache-write price for {model!r}")
     return (
         (input_tokens / 1_000_000) * pricing[0]
         + (output_tokens / 1_000_000) * pricing[1]
         + (cache_read_tokens / 1_000_000) * pricing[2]
-        + (cache_creation_tokens / 1_000_000) * pricing[3]
+        + ((cache_creation_tokens / 1_000_000) * pricing[3]
+           if pricing[3] is not None else 0.0)
     )
 
 
@@ -610,23 +640,19 @@ def _pricing_key(model: str) -> str | None:
     """The _PRICING row a model resolves to, or None when no row matches it."""
     if _is_known_unpriced(model):
         return None
-    if model in _PRICING:
-        return model
-
-    # Provider-qualified address ("moonshot/kimi-k3", "deepseek/deepseek-v4-pro"):
-    # resolve on the bare model id. Without this, paid address-form models fell
-    # through — moonshot/* to _DEFAULT_PRICING, and deepseek/* (the live council
-    # speaker) all the way to the LOCAL free heuristic below (issue #509 item 3).
-    if "/" in model:
-        bare = model.split("/")[-1]
-        if bare in _PRICING:
-            return bare
-        known = _longest_inheritable_key(bare)
+    # Try the full address, then each shorter suffix. OpenRouter route ids have
+    # their own provider/model namespace: openrouter/minimax/minimax-m4 must
+    # reach minimax/minimax-m4 before the bare minimax-m4 id. This mirrors
+    # GRIP's resolver and keeps route-specific prices from collapsing together.
+    parts = model.split("/")
+    for i in range(len(parts)):
+        candidate = "/".join(parts[i:])
+        if candidate in _PRICING:
+            return candidate
+        known = _longest_inheritable_key(candidate)
         if known is not None:
             return known
-
-    # Try without version suffix (e.g. "claude-opus-4-7-20260416" -> "claude-opus-4-7")
-    return _longest_inheritable_key(model)
+    return None
 
 
 def _resolve_pricing(model: str) -> tuple[float, float, float, float]:

@@ -42,6 +42,16 @@ def _request(args: argparse.Namespace) -> dict:
 
 
 def main(argv: Optional[list] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["models"]:
+        parser = argparse.ArgumentParser(prog="hal decide models")
+        parser.add_argument("--check-pin", action="store_true", required=True,
+                            help="check TypeSafe aliases against the calibrated versions")
+        parser.parse_args(argv[1:])
+        from lib.hal.decide.catalog import check_pin
+        code, lines = check_pin()
+        print("\n".join(lines))
+        return code
     args = _parse(argv)
     if not args.request and (args.state is None or not args.noul):
         print("hal decide: give --state with at least one --noul, or --request FILE", file=sys.stderr)

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from lib.hal import cost_tracker as ct
-from lib.hal import registry
+from lib.hal import mistral5, registry
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -128,6 +128,17 @@ PINNED = {
                             "read 2026-11-24: shares mistral-small-2603's card "
                             "(modelIds mistral-small-2603 / mistral-small-latest) -- the "
                             "same row, not the (0.0, 0.0) cache pair the old row carried"),
+    # Only the canonical cards are pinned here. The onboarding suite checks
+    # every served alias against the independent versioned ledger, so alias
+    # prices are not copied into this vendor fixture a second time.
+    "mistral-5-nano": ((0.105, 0.30, 0.0125, 0.105), MISTRAL,
+                       "read 2026-12-17 with the Nano primary model page: $0.105 input, "
+                       "$0.0125 cached input and $0.30 output; no cache-write rate is "
+                       "published, so that slot carries the input rate as an upper bound"),
+    "mistral-5-flash": ((0.21, 0.60, 0.025, 0.21), MISTRAL,
+                        "read 2026-12-17 with the Flash primary model page: $0.21 input, "
+                        "$0.025 cached input and $0.60 output; no cache-write rate is "
+                        "published, so that slot carries the input rate as an upper bound"),
 }
 
 
@@ -171,7 +182,8 @@ def test_flash_lite_no_longer_bills_as_flash():
 
 
 MISTRAL_IDS = ["mistral-large-4", "mistral-small-2603",
-               "mistral-large-latest", "mistral-small-latest"]
+               "mistral-large-latest", "mistral-small-latest",
+               *mistral5.API_MODEL_IDS]
 
 
 @pytest.mark.parametrize("model", MISTRAL_IDS)

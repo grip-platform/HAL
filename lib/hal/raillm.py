@@ -332,7 +332,9 @@ class RAILLMSentinel(LimitSentinel):
 
         ``no_failover=True`` makes the chain the primary address alone, so a
         pinned request never reaches a rung the caller did not name (HAL#673);
-        its failure raises ``RAILLMExhausted`` as an exhausted chain does.
+        its failure raises ``RAILLMExhausted`` as an exhausted chain does. A
+        pinned call also makes one billed attempt: the provider does not retry
+        a read timeout (HAL#1031).
 
         Protocol:
 
@@ -355,7 +357,7 @@ class RAILLMSentinel(LimitSentinel):
            full failure chain.
         """
         # Local imports to avoid circular imports at module load.
-        from lib.hal.providers.openai_compat import OpenAICompatError
+        from lib.hal.providers.openai_compat import OpenAICompatError, one_billed_attempt
         from lib.hal.registry import parse_model_address
 
         self._thread.append(Message(role="user", content=user_message))
@@ -413,9 +415,10 @@ class RAILLMSentinel(LimitSentinel):
             ) if _tracer else None
 
             try:
-                response = provider.chat(
-                    prompt=prompt, model=attempt_model_name, **kwargs
-                )
+                with one_billed_attempt(active=no_failover):
+                    response = provider.chat(
+                        prompt=prompt, model=attempt_model_name, **kwargs
+                    )
                 self._post_response(attempt_provider_name, response)
                 self._thread.append(
                     Message(

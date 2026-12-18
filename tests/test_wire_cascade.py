@@ -1,7 +1,11 @@
 """W4 contracts, fake credentials and actual loopback target request logs."""
 import copy
+import errno
 import hashlib
 import json
+import os
+import pathlib
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -862,6 +866,23 @@ def test_record_shape_keeps_no_cooldown_source_without_a_valid_time():
     assert 'SENTINEL' not in json.dumps(row)
 
 
+def test_record_shape_keeps_a_valid_binding_cause_and_drops_the_rest():
+    """A binding the wire cannot use names its cause in the audit row, and only
+    in checked shapes: an identifier, a bounded errno, never free text."""
+    cause = {'error': 'OSError', 'errno': 24, 'errno_name': 'EMFILE', 'configured': 2}
+    kept = policy.record_shape('session', None, 'binding_unreadable', 'sticky_failure', detail=cause)
+    assert kept['detail'] == cause
+    dropped = policy.record_shape('session', None, 'binding_unreadable', 'sticky_failure', detail={
+        'error': 'Too many open files: SENTINEL', 'errno': -24, 'errno_name': 'emfile',
+        'configured': 10 ** 9})
+    assert 'detail' not in dropped and 'SENTINEL' not in json.dumps(dropped)
+    # An errno's name is kept only beside a kept errno, as a cooldown's source
+    # is kept only beside a valid time.
+    alone = policy.record_shape('session', None, 'binding_unreadable', 'sticky_failure', detail={
+        'error': 'OSError', 'errno': 2 ** 40, 'errno_name': 'EMFILE'})
+    assert alone['detail'] == {'error': 'OSError'}
+
+
 def test_record_shape_omits_empty_detail():
     base = policy.record_shape('session', 'target', 'fields', 'refused')
     filtered = policy.record_shape('session', 'target', 'fields', 'refused',
@@ -1202,8 +1223,10 @@ def test_sticky_history_restart_and_new_session(rig):
     assert len(rig.fake.requests) > count and len(rig.target.requests) == 2
 
 
-@pytest.mark.parametrize('failure', ['target', 'shield', 'field', 'size', 'config'])
+@pytest.mark.parametrize('failure', ['target', 'shield', 'field', 'size'])
 def test_sticky_failure_never_returns_to_anthropic(rig, monkeypatch, failure):
+    # A target the config no longer declares is not this: see
+    # test_an_unusable_binding_gets_an_honest_503_never_a_usage_limit.
     assert exchange(rig, turn()) == SUCCESS
     count = len(rig.fake.requests)
     body = {'model': 'original', 'stream': True, 'max_tokens': 100, 'messages': [{'role': 'user', 'content': 'next'}]}
@@ -1211,11 +1234,113 @@ def test_sticky_failure_never_returns_to_anthropic(rig, monkeypatch, failure):
     if failure == 'shield': monkeypatch.setattr(policy, 'load_shield', lambda: lambda _: 1/0)
     if failure == 'field': body['undeclared'] = True
     if failure == 'size': body['max_tokens'] = 2000000
-    if failure == 'config': rig.config.write_text('{}')
     answer = exchange(rig, turn(body))
     assert answer.startswith(b'HTTP/1.1 429') and b'earliest known reset' in answer
     assert b'target failure' not in answer and len(rig.fake.requests) == count
     assert len(rig.target.requests) == (2 if failure == 'target' else 1)
+
+
+NEXT = {'model': 'original', 'stream': True, 'max_tokens': 100,
+        'messages': [{'role': 'user', 'content': 'next'}]}
+EISDIR = {'error': 'IsADirectoryError', 'errno': errno.EISDIR, 'errno_name': 'EISDIR'}
+EMFILE = {'error': 'OSError', 'errno': errno.EMFILE, 'errno_name': 'EMFILE'}
+#: Each case: (audit target, audit reason, audit detail, words the 503 must carry).
+UNUSABLE = {
+    'emfile_unbound': (None, 'binding_unreadable', EMFILE, f'OSError, errno {errno.EMFILE} EMFILE'),
+    'unreadable_unbound': (None, 'binding_unreadable', EISDIR, f'IsADirectoryError, errno {errno.EISDIR} EISDIR'),
+    'unreadable_moved': (None, 'binding_unreadable', EISDIR, f'IsADirectoryError, errno {errno.EISDIR} EISDIR'),
+    'damaged': (None, 'binding_damaged', {'error': 'JSONDecodeError'}, 'JSONDecodeError'),
+    'unmatched': ('moonshot/kimi-k3', 'binding_unmatched', {'configured': 0}, 'moonshot/kimi-k3'),
+    'drifted': ('moonshot/kimi-k3', 'binding_unmatched', {'configured': 1}, 'every field of it'),
+}
+
+
+def _no_descriptor_free(monkeypatch, path):
+    """Reading ``path`` raises OSError(EMFILE), as reading a missing file does on
+    macOS and Linux when no descriptor is free: the 2026-12-16 trigger. Only that
+    read is stubbed. Returns the step that frees the descriptors again."""
+    starved = [True]
+    real_read = pathlib.Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if starved[0] and self == path:
+            raise OSError(errno.EMFILE, 'Too many open files')
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+    return lambda: starved.__setitem__(0, False)
+
+
+def _unusable_binding(rig, case, monkeypatch):
+    """Put fake-session's binding into ``case`` and return the step that clears it.
+
+    Besides the EMFILE case, real states: a folder where the file should be
+    raises IsADirectoryError -- an OSError that is not FileNotFoundError -- on
+    every OS and for root too. The moved cases restart the session store first,
+    as a wire restart would, so nothing is cached.
+    """
+    if not case.endswith('_unbound'):
+        assert exchange(rig, turn()) == SUCCESS  # the session moves to the target
+    if case in ('unreadable_moved', 'damaged'):
+        rig.proxy._w4_sessions = cascade.Sessions()
+    path = rig.proxy._w4_sessions._path('fake-session')
+    if case == 'emfile_unbound':
+        return _no_descriptor_free(monkeypatch, path)
+    if case == 'unmatched':
+        rig.config.write_text('{}')
+        return lambda: configure(rig)
+    if case == 'drifted':  # still a valid target, but no longer the bound one
+        configure(rig, auth='bearer')
+        return lambda: configure(rig)
+    if case == 'damaged':
+        saved = path.read_bytes()
+        path.write_text('{"target": ')
+        return lambda: path.write_bytes(saved)
+    aside = path.with_name(path.name + '.aside')
+    if path.exists():
+        path.rename(aside)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.mkdir()
+
+    def clear():
+        path.rmdir()
+        if aside.exists():
+            aside.rename(path)
+    return clear
+
+
+@pytest.mark.parametrize('case', sorted(UNUSABLE))
+def test_an_unusable_binding_gets_an_honest_503_never_a_usage_limit(rig, case, monkeypatch):
+    """The wire answered a binding it could not use with Anthropic's five-hour
+    usage-limit 429, and never contacted Anthropic (2026-12-16). That is no
+    limit (ADR-0016 decision 3). The client gets a 503 naming HAL's wire and the
+    cause, which Claude Code retries by itself (tools/wire-matrix/RESULTS.md,
+    the interactive S5 run); nothing reaches Anthropic or the target; and once
+    the cause clears, the retry succeeds -- a moved session on its target."""
+    clear = _unusable_binding(rig, case, monkeypatch)
+    anthropic, target = len(rig.fake.requests), len(rig.target.requests)
+    head, _, body = exchange(rig, turn(NEXT)).partition(b'\r\n\r\n')
+    assert head.startswith(b'HTTP/1.1 503 ') and b'anthropic-ratelimit' not in head.lower()
+    error = json.loads(body)['error']
+    assert error['type'] == 'api_error' and error['message'].startswith('HAL wire: ')
+    assert UNUSABLE[case][3] in error['message']
+    assert (len(rig.fake.requests), len(rig.target.requests)) == (anthropic, target)
+    clear()
+    assert exchange(rig, turn(NEXT)) == SUCCESS
+    if not case.endswith('_unbound'):
+        assert (len(rig.fake.requests), len(rig.target.requests)) == (anthropic, target + 1)
+
+
+@pytest.mark.parametrize('case', sorted(UNUSABLE))
+def test_the_audit_row_names_why_a_binding_could_not_be_used(rig, case, monkeypatch):
+    """The row used to say only target "/" and reason "binding", so a read
+    error, a damaged file and a target the config dropped looked alike."""
+    _unusable_binding(rig, case, monkeypatch)
+    exchange(rig, turn(NEXT))
+    row = [r for r in h._rows(rig.home) if r.get('event') == 'w4.cascade'][-1]
+    target, reason, detail, _words = UNUSABLE[case]
+    assert (row['target'], row['reason'], row['outcome'], row.get('detail')) == (
+        target, reason, 'sticky_failure', detail)
 
 
 def status(rig, session='fake-session'):
@@ -1488,6 +1613,73 @@ def test_shared_paused_and_binding_state_across_wire_processes(tmp_path, monkeyp
     assert path.stat().st_mtime_ns == before
     a.set_paused('fake-session', False)
     assert not b.paused('fake-session')
+
+
+@pytest.mark.parametrize('failure,reason,detail', [
+    ('emfile', 'binding_unreadable', EMFILE),
+    ('directory', 'binding_unreadable', EISDIR),
+    ('bad_json', 'binding_damaged', {'error': 'JSONDecodeError'}),
+    ('not_a_binding', 'binding_damaged', {'error': 'not_a_binding'}),
+])
+def test_only_a_valid_binding_is_cached(tmp_path, monkeypatch, failure, reason, detail):
+    """A read error or a damaged file is read again on the next call. One failed
+    read used to be cached as {'invalid': True} for the life of the wire, so a
+    later good read was never made (2026-12-16)."""
+    monkeypatch.setenv('HAL_HOME', str(tmp_path))
+    sessions, writer = cascade.Sessions(), cascade.Sessions()
+    target = cascade.Target(**ENTRY, window=100000)
+    path = sessions._path('fake-session')
+    path.parent.mkdir(parents=True)
+    if failure == 'emfile':
+        clear = _no_descriptor_free(monkeypatch, path)
+    elif failure == 'directory':
+        path.mkdir()
+        clear = path.rmdir
+    else:
+        path.write_text('{"target": ' if failure == 'bad_json' else '{"target": "moonshot"}')
+        clear = path.unlink
+    for _ in range(2):
+        assert sessions.bound('fake-session') == {'invalid': True, 'reason': reason, 'detail': detail}
+    with pytest.raises(policy.Refused, match='binding'):
+        sessions.bind('fake-session', target)  # what cannot be read is never overwritten
+    clear()
+    writer.bind('fake-session', target)
+    assert sessions.bound('fake-session')['target']['provider'] == 'moonshot'
+    path.unlink()  # a valid binding is cached: it never changes once set
+    assert sessions.bound('fake-session')['target']['provider'] == 'moonshot'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='RLIMIT_NOFILE is POSIX only')
+def test_a_missing_binding_read_with_no_descriptor_free_is_not_kept(tmp_path):
+    """The real trigger, with nothing stubbed: when no file descriptor is free,
+    reading a MISSING binding raises OSError(EMFILE), not FileNotFoundError, and
+    the old code kept that failure. A child process uses up its descriptors,
+    because doing so here would break the test run. Nothing is written."""
+    script = '\n'.join([
+        'import errno, json, os, resource',
+        'from lib.hal import wire_cascade as cascade',
+        'hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]',
+        'resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))',
+        'sessions, held = cascade.Sessions(), []',
+        'try:',
+        '    while True:',
+        '        held.append(os.open(os.devnull, os.O_RDONLY))',
+        'except OSError:',
+        '    pass',
+        "starved = sessions.bound('fake-session')",
+        'for fd in held:',
+        '    os.close(fd)',
+        "print(json.dumps([len(held), starved, sessions.bound('fake-session')]))"])
+    root, home = pathlib.Path(__file__).resolve().parents[1], tmp_path / 'child-home'
+    home.mkdir()
+    env = dict(os.environ, HAL_HOME=str(home), PYTHONPATH=str(root))
+    done = subprocess.run([sys.executable, '-c', script], cwd=root, env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    held, starved, freed = json.loads(done.stdout)
+    assert held > 0 and starved == {'invalid': True, 'reason': 'binding_unreadable', 'detail': EMFILE}
+    assert freed is None  # the file is missing, and the failed read was not kept
+    assert not any(home.iterdir())
 
 
 def test_shield_load_retries_a_failed_load_after_60_seconds(tmp_path, monkeypatch):

@@ -323,8 +323,12 @@ def price_id(model: str) -> str:
 
 
 def price_row(table: Dict[str, list], model: str, day: date) -> Optional[dict]:
-    """The newest row for ``model`` whose effective date is on or before ``day``."""
-    rows = table.get(price_id(model)) or []
+    """The newest row for ``model`` whose effective date is on or before ``day``.
+
+    An exact nested route key wins before the outer provider prefix is removed.
+    This also lets the ledger-parity check look up its own nested keys directly.
+    """
+    rows = table.get(model) or table.get(price_id(model)) or []
     return next((row for row in rows if row["effective"] <= day), None)
 
 

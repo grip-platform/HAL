@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""hal-wire-release -- what each HAL wire runs, a rehearsal before any move, and a way back.
+
+A thin entry point for ``python -m lib.hal.wire_release``. The module's
+docstring is the full account of why it exists and what each step proves.
+
+    hal-wire-release status             what each wire runs, how far behind main, the way back
+    hal-wire-release status --check     exit 1 when a pinned wire is too old, stale or silent
+    hal-wire-release rehearse <ref>     start <ref> on a spare port against a copy of today's state
+    hal-wire-release rollback           rehearse, then move the live wire back one release
+    hal-wire-release rollback --to <c>  the same, to a named commit
+    hal-wire-release release <ref>      run <ref>'s wire tests, rehearse it, then move to it
+
+A rollback or release of the wire that sessions route through runs as a
+detached process: it switches the pin, restarts the wire, checks it, and
+returns to the old pin when the new one does not serve.
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lib.hal.wire_release import main  # noqa: E402  (the path above makes lib importable)
+
+if __name__ == "__main__":
+    sys.exit(main())
