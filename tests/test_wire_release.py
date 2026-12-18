@@ -16,6 +16,11 @@ import pytest
 
 from lib.hal import wire_release as wr
 
+pytestmark = pytest.mark.skipif(
+    wr.fcntl is None,
+    reason="wire release controls launchd/systemd services and requires POSIX file locking",
+)
+
 LIVE = "com.hal.wire.4011"
 
 PLIST = {

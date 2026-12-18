@@ -181,6 +181,19 @@ class HistoryWritersDoNotEraseEachOther(unittest.TestCase):
             early.save_history()
             self.assertEqual(self._saved(home), ["newer"])
 
+    def test_a_saved_notice_wins_an_equal_timestamp_tie(self):
+        """The saved notice reached disk after this hub's still-local notice."""
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HAL_HOME": home}), \
+                mock.patch("lib.hal.notification.time.time", return_value=1000.0):
+            local, saved = NotificationHub(), NotificationHub()
+            local._max_history = saved._max_history = 1
+            local.notify("x", "still local")
+            saved.notify("x", "already saved")
+            saved.save_history()
+            local.save_history()
+            self.assertEqual(self._saved(home), ["already saved"])
+
 
 if __name__ == "__main__":
     unittest.main()

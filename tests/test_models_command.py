@@ -117,6 +117,22 @@ def test_default_catalogue_path_follows_hal_home_at_call_time(monkeypatch, tmp_p
         assert _default_catalogue_path() == str(home / "config" / "model_catalog.yaml")
 
 
+def test_empty_parameters_load_and_render(tmp_path):
+    path = tmp_path / "catalogue.yaml"
+    for parameters in ("{}", "{ }"):
+        path.write_text(
+            "models:\n  - address: alpha/model-one\n"
+            f"    parameters: {parameters}\n",
+            encoding="utf-8",
+        )
+        entries = load_catalogue(str(path))
+        assert len(entries) == 1
+        assert entries[0].parameters == {}
+        output = render_models([AnnotatedEntry(entries[0], "ready", "")], detail=True)
+        assert "alpha/model-one" in output
+        assert "Parameters" not in output
+
+
 # ────────────────────────────────────────────────────────────────────
 # Stub registry
 # ────────────────────────────────────────────────────────────────────

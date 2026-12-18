@@ -56,7 +56,10 @@ def _key(entry: dict) -> tuple:
 def _merge(saved: list, mine: list) -> list:
     """Every notice on disk plus each of ``mine`` not there yet, oldest first."""
     known = {_key(entry) for entry in saved}
-    merged = saved + [entry for entry in mine if _key(entry) not in known]
+    # A Windows clock can give consecutive notices the same timestamp. In that
+    # tie, the notice already saved by another hub is known to have reached disk
+    # later than this hub's still-local notice, so keep the saved entry newer.
+    merged = [entry for entry in mine if _key(entry) not in known] + saved
     return sorted(merged, key=lambda entry: entry.get("timestamp") or 0.0)
 
 

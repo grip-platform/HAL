@@ -333,7 +333,7 @@ def notify_attention(service: Service, problems: Sequence[str], *, hub: Any, sta
 def _held(lock: Path) -> Iterator[None]:
     """Wait for ``lock``'s exclusive lock and hold it for the block."""
     lock.parent.mkdir(parents=True, exist_ok=True)
-    with lock.open("a") as handle:
+    with lock.open("a", encoding="utf-8") as handle:
         if fcntl is not None:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
@@ -403,7 +403,7 @@ def exclusive(path: Path) -> Iterator[None]:
         raise ReleaseError("moving a wire needs a POSIX file lock, which this platform lacks")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as handle:
+    with path.open("a", encoding="utf-8") as handle:
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

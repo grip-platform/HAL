@@ -1242,13 +1242,21 @@ def test_sticky_failure_never_returns_to_anthropic(rig, monkeypatch, failure):
 
 NEXT = {'model': 'original', 'stream': True, 'max_tokens': 100,
         'messages': [{'role': 'user', 'content': 'next'}]}
-EISDIR = {'error': 'IsADirectoryError', 'errno': errno.EISDIR, 'errno_name': 'EISDIR'}
+DIRECTORY_READ_ERROR = (
+    {'error': 'PermissionError', 'errno': errno.EACCES, 'errno_name': 'EACCES'}
+    if os.name == 'nt'
+    else {'error': 'IsADirectoryError', 'errno': errno.EISDIR, 'errno_name': 'EISDIR'}
+)
+DIRECTORY_READ_WORDS = (
+    f"{DIRECTORY_READ_ERROR['error']}, errno {DIRECTORY_READ_ERROR['errno']} "
+    f"{DIRECTORY_READ_ERROR['errno_name']}"
+)
 EMFILE = {'error': 'OSError', 'errno': errno.EMFILE, 'errno_name': 'EMFILE'}
 #: Each case: (audit target, audit reason, audit detail, words the 503 must carry).
 UNUSABLE = {
     'emfile_unbound': (None, 'binding_unreadable', EMFILE, f'OSError, errno {errno.EMFILE} EMFILE'),
-    'unreadable_unbound': (None, 'binding_unreadable', EISDIR, f'IsADirectoryError, errno {errno.EISDIR} EISDIR'),
-    'unreadable_moved': (None, 'binding_unreadable', EISDIR, f'IsADirectoryError, errno {errno.EISDIR} EISDIR'),
+    'unreadable_unbound': (None, 'binding_unreadable', DIRECTORY_READ_ERROR, DIRECTORY_READ_WORDS),
+    'unreadable_moved': (None, 'binding_unreadable', DIRECTORY_READ_ERROR, DIRECTORY_READ_WORDS),
     'damaged': (None, 'binding_damaged', {'error': 'JSONDecodeError'}, 'JSONDecodeError'),
     'unmatched': ('moonshot/kimi-k3', 'binding_unmatched', {'configured': 0}, 'moonshot/kimi-k3'),
     'drifted': ('moonshot/kimi-k3', 'binding_unmatched', {'configured': 1}, 'every field of it'),
@@ -1617,7 +1625,7 @@ def test_shared_paused_and_binding_state_across_wire_processes(tmp_path, monkeyp
 
 @pytest.mark.parametrize('failure,reason,detail', [
     ('emfile', 'binding_unreadable', EMFILE),
-    ('directory', 'binding_unreadable', EISDIR),
+    ('directory', 'binding_unreadable', DIRECTORY_READ_ERROR),
     ('bad_json', 'binding_damaged', {'error': 'JSONDecodeError'}),
     ('not_a_binding', 'binding_damaged', {'error': 'not_a_binding'}),
 ])

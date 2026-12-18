@@ -126,6 +126,8 @@ def _coerce_scalar(value: str):
     inline_map = _INLINE_MAP_RE.match(value)
     if inline_map:
         result = {}
+        if not inline_map.group(1).strip():
+            return result
         for item in inline_map.group(1).split(","):
             key, separator, item_value = item.partition(":")
             if not separator:
